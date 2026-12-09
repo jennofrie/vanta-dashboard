@@ -29,6 +29,10 @@ if (!app.requestSingleInstanceLock()) {
       title: 'VANTA',
       backgroundColor: '#0c1320',
       autoHideMenuBar: true,
+      // Linux has no bundle icon; macOS/Windows take it from the packaged app.
+      ...(process.platform === 'linux'
+        ? { icon: app.isPackaged ? join(process.resourcesPath, 'icon.png') : join(__dirname, '../../build/icon.png') }
+        : {}),
       webPreferences: {
         preload: join(__dirname, '../preload/index.cjs'),
         contextIsolation: true,

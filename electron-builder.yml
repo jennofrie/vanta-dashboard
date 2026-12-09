@@ -4,14 +4,24 @@ copyright: "© 2026 JD Digital Systems. All rights reserved."
 
 directories:
   output: dist
-  buildResources: resources
+  # icon.png (1024², rendered by scripts/render-icon.mjs) → .icns / .ico / Linux sizes are generated from it.
+  buildResources: build
 
 files:
   - "out/**/*"
   - "package.json"
+  - "!**/*.map"
+
+# Linux needs the icon at runtime for the window/taskbar (macOS/Windows embed it in the bundle).
+extraResources:
+  - from: build/icon.png
+    to: icon.png
+
+asar: true
 
 mac:
   category: public.app-category.utilities
+  hardenedRuntime: true
   target:
     - target: dmg
       arch: [arm64, x64]
@@ -21,16 +31,22 @@ mac:
 win:
   target:
     - target: nsis
-      arch: [x64, ia32]
+      arch: [x64]
 
 linux:
   target:
     - target: AppImage
       arch: [x64]
-  category: Utility
+    - target: deb
+      arch: [x64]
+  category: Network
+  synopsis: Local network security monitor
+  maintainer: JD Digital Systems
 
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
+
+publish: null

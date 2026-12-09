@@ -41,10 +41,15 @@ export function startRuntime(opts: RuntimeOptions): { agent: Agent; stop(): void
   const store = new SqliteStore(join(dataDir, 'vanta.db'))
   if (importLegacyJson(join(dataDir, 'vanta-state.json'), store)) log.info('imported legacy JSON state')
 
+  // Dev/E2E only (ignored when packaged): the agent sees no network interface, so it sends no packets.
+  // CI runners sit on shared cloud subnets that are not the user's LAN and must never be swept.
+  const offline = !app.isPackaged && process.env.VANTA_OFFLINE === '1'
+  if (offline) log.warn('VANTA_OFFLINE=1: network discovery and scanning disabled')
+
   const sweep: SweepDeps = {
     now: Date.now,
     hostname: () => os.hostname(),
-    getInterfaces,
+    getInterfaces: offline ? () => ({}) : getInterfaces,
     getGatewayIp,
     getDnsServers: () => getDnsServers(),
     getSsid: () => getSsid(),

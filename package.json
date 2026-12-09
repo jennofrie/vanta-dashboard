@@ -1,7 +1,13 @@
 {
   "name": "vanta-dashboard",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
+  "description": "Local network security monitor: device discovery, vulnerability scanning, live topology and a threat feed for your own LAN.",
+  "author": {
+    "name": "JD Digital Systems"
+  },
+  "license": "UNLICENSED",
+  "homepage": "https://github.com/jennofrie/vanta-dashboard",
   "type": "module",
   "main": "out/main/index.js",
   "scripts": {
@@ -10,21 +16,21 @@
     "preview": "electron-vite preview",
     "package": "npm run build && electron-builder",
     "lint": "eslint .",
-    "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit && tsc -p tsconfig.e2e.json --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "icon": "node scripts/render-icon.mjs",
+    "e2e": "electron-vite build && vitest run -c vitest.e2e.config.ts"
   },
   "dependencies": {
-    "@fontsource/jetbrains-mono": "^5.2.8",
-    "@fontsource/space-grotesk": "^5.2.10",
     "bonjour-service": "^1.4.4",
     "oui-data": "^2.1.74",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1",
     "systeminformation": "^5.33.32"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@fontsource/jetbrains-mono": "^5.2.8",
+    "@fontsource/space-grotesk": "^5.2.10",
     "@testing-library/dom": "^10.4.1",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
@@ -40,6 +46,9 @@
     "eslint-plugin-react-refresh": "^0.5.2",
     "globals": "^17.6.0",
     "jsdom": "^29.1.1",
+    "playwright": "1.63.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "~6.0.2",
     "typescript-eslint": "^8.59.2",
     "vite": "^8.4.2",
