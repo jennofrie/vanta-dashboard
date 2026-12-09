@@ -4,7 +4,7 @@
 
 This spec defines the v1.0 architecture, data model, algorithms and contracts. It
 supersedes the agent sections of the original
-[design spec](../superpowers/specs/2026-05-27-vanta-network-monitor-design.md). That
+[design spec](./2026-05-27-vanta-visual-design.md). That
 document remains the reference for the locked visual design and per-tab intent.
 
 ---

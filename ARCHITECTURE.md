@@ -1,9 +1,10 @@
 # Architecture
 
-A map of how VANTA v1.0 fits together.
+A map of how VANTA v1.1 fits together.
 - Requirements: [`docs/PRD.md`](./docs/PRD.md).
-- Algorithms and contracts: [`docs/specs/2026-12-09-vanta-v1-technical-spec.md`](./docs/specs/2026-12-09-vanta-v1-technical-spec.md).
-- Locked visual design: [original design spec](./docs/superpowers/specs/2026-05-27-vanta-network-monitor-design.md).
+- Algorithms and contracts: [`docs/specs/2026-12-09-vanta-v1-technical-spec.md`](./docs/specs/2026-12-09-vanta-v1-technical-spec.md),
+  plus the 1.1 additions in [`docs/specs/2026-12-10-vanta-1.1-edge-and-integrity.md`](./docs/specs/2026-12-10-vanta-1.1-edge-and-integrity.md).
+- Locked visual design: [original design spec](./docs/specs/2026-05-27-vanta-visual-design.md).
 
 ## Process model
 
@@ -45,7 +46,7 @@ neighbour table, `nmap`, notifications and window broadcasts, is injected. As a 
 
 | Area | Module | Responsibility |
 |---|---|---|
-| Orchestration | `agent.ts` | Loops (sweep, stats, auto-scan, maintenance), settings, device projection, threat ack/resolve, broadcast |
+| Orchestration | `agent.ts` | Loops (sweep, stats, auto-scan, maintenance, edge audit), tripwire lifecycle, KEV update, integration delivery, settings, device projection, threat ack/resolve, broadcast |
 | | `ipc.ts` | Real dependency wiring, `vanta:*` handlers, report save dialog, `VANTA_OFFLINE` (dev only) |
 | | `scheduler.ts` | `Loop`: non-overlapping, dynamic interval, `trigger()` / `reschedule()` |
 | | `settings.ts` | `sanitizeSettings` / `mergeSettings`: clamps, enums, drops unknown keys |
@@ -58,7 +59,8 @@ neighbour table, `nmap`, notifications and window broadcasts, is injected. As a 
 | | `network/neighbors.ts` | `/proc/net/arp`, `arp -an`, `arp -a` parsers + validity filter |
 | | `network/liveness.ts` | TCP-knock then ICMP fallback; RTT |
 | | `network/presence.ts` | Missed-sweep hysteresis, presence sessions |
-| | `network/registry.ts` | `ssid\|cidr\|gatewayIp` → stable `networkId`; gateway-MAC and DNS memory |
+| | `network/registry.ts` | `ssid\|cidr\|gatewayIp` → stable `networkId`; gateway-MAC, DNS and DHCP-server memory |
+| | `network/dhcp.ts` | DHCP server of this computer's lease (macOS `ipconfig`, Linux `nmcli`, Windows CIM) |
 | Identity | `identify/netbios.ts` | NBSTAT names + ARP priming |
 | | `identify/mdns.ts`, `ssdp.ts`, `rdns.ts` | mDNS (TXT), SSDP + UPnP description, reverse DNS via the LAN resolver only |
 | | `identify/vendor.ts` | Offline OUI lookup (`oui-data`), private-MAC detection |
@@ -71,7 +73,15 @@ neighbour table, `nmap`, notifications and window broadcasts, is injected. As a 
 | | `scan/cveRules.ts` | Curated offline CVE rules, version matching, EOL PHP |
 | | `scan/findings.ts` | Findings, sorting, host score |
 | | `scan/scanner.ts` | Cancellable, host-parallel scan runs; persistence |
-| Threats | `threats/rules.ts` | Pure `evaluateSweep` / `evaluateScan` |
+| Edge | `edge/igd.ts` | UPnP IGD description / SOAP parsing; only read-only actions can be built |
+| | `edge/natpmp.ts` | NAT-PMP public-address query (opcode 0) |
+| | `edge/audit.ts` | Audit flow: SSDP → description → external IP → port mappings; NAT class; risk flags |
+| | `edge/rules.ts` | `evaluateEdge`: new/removed mappings, WAN IP change, router advisories |
+| | `edge/http.ts` | Bounded HTTP(S) requests (size cap, overall deadline) |
+| Tripwires | `canary/tripwire.ts`, `listener.ts` | Touch / port-scan rules; inert `node:net` decoy listeners on the LAN address |
+| Intelligence | `intel/kev.ts` | CISA KEV parsing, finding enrichment, router-model matching |
+| Integrations | `integrations.ts` | Webhook (HMAC-signed) and ntfy payloads |
+| Threats | `threats/rules.ts` | Pure `evaluateSweep` (incl. ARP-conflict and DHCP-change) / `evaluateScan` |
 | | `threats/engine.ts` | De-dup, cooldown, lifecycle, notification batching |
 | Storage | `store/store.ts`, `sqliteStore.ts` | `Store` interface + `node:sqlite` implementation with migrations |
 | | `store/legacyImport.ts` | One-time import of the pre-1.0 `vanta-state.json` |
@@ -87,7 +97,7 @@ neighbour table, `nmap`, notifications and window broadcasts, is injected. As a 
 | `health.ts` | Composite 0–100 security health score (pure) |
 | `forecast.ts` | 15-day actual series + trailing 7-day mean "predicted" line with confidence (pure) |
 | `format.ts` | Relative times, durations, axis maxima (pure) |
-| `views/*` | Dashboard, Threats, Alerts, Devices, Network, Vulnerabilities, Settings, Help, Drawers |
+| `views/*` | Dashboard, Threats, Alerts, Devices, Network, Exposure, Vulnerabilities, Settings, Help, Drawers |
 
 ## Data flow
 
@@ -98,8 +108,15 @@ neighbour table, `nmap`, notifications and window broadcasts, is injected. As a 
    persists them, and batches a notification.
 4. New devices can trigger a quick **scan**. Scans produce findings, and **`evaluateScan`** turns new
    ports and findings into events.
-5. Every change is **pushed** to the renderer (`vanta:devices`, `:network`, `:status`, `:scan`,
-   `:threats`, `:stats`, `:settings`). Each push has exactly one listener, in `VantaProvider`.
+5. The **edge audit** runs after the first sweep of a network and every `edge.intervalMin`.
+   **`evaluateEdge`** compares it with the previous audit of that network.
+6. **Tripwire** hits arrive asynchronously from the listeners. **`evaluateCanaryHit`** turns
+   them into events.
+7. New open events at or above the integration threshold go to the configured webhook / ntfy
+   endpoints, fire-and-forget.
+8. Every change is **pushed** to the renderer (`vanta:devices`, `:network`, `:status`, `:scan`,
+   `:threats`, `:stats`, `:settings`, `:edge`, `:canary`, `:intel`). Each push has exactly one
+   listener, in `VantaProvider`.
 
 ## IPC surface
 
@@ -116,6 +133,10 @@ neighbour table, `nmap`, notifications and window broadcasts, is injected. As a 
 | `settings` | `vanta:settings:get` / `:update` | `vanta:settings` |
 | `report` | `vanta:report:export` | — |
 | `data` | `vanta:data:clear` | — |
+| `edge` | `vanta:edge:current` / `:audit` | `vanta:edge` |
+| `canary` | `vanta:canary:current` | `vanta:canary` |
+| `intel` | `vanta:intel:current` / `:updateKev` | `vanta:intel` |
+| `integrations` | `vanta:integrations:test` | — |
 | `onNavigate` | — | `vanta:navigate` (notification click) |
 
 ## Security boundaries
@@ -125,8 +146,12 @@ neighbour table, `nmap`, notifications and window broadcasts, is injected. As a 
   interface, IP and gateway MAC are re-verified, and every host is re-checked before it is touched.
   A network change cancels a running scan.
 - **Unprivileged:** connect scans, UDP queries and the system `ping`. No raw sockets and no elevation.
-- **Local only:** no telemetry. Reverse DNS goes only to a LAN resolver. SSDP descriptions are
-  fetched only from the responding in-scope IP.
+- **Local by default:** no telemetry. Reverse DNS goes only to a LAN resolver. SSDP descriptions are
+  fetched only from the responding in-scope IP, and the router audit's SOAP control URLs must be on
+  the gateway's own address. The only internet traffic is user-initiated (KEV download, one fixed
+  URL) or user-configured (webhook / ntfy URLs; http(s) only, no embedded credentials).
+- **Read-only edge:** `AddPortMapping` / `DeletePortMapping` are never constructed. Tripwires bind
+  to the LAN address only and send nothing.
 - **Renderer:** `sandbox`, `contextIsolation`, no `nodeIntegration`, CSP `connect-src 'none'`,
   and no inlined assets. Navigation, redirects, webviews and permission requests are all denied.
   Only allowlisted documentation links open, and they open in the system browser.

@@ -30,7 +30,7 @@
 
 **VANTA is a cross-platform desktop app that turns your home or office LAN into a real-time security operations center.** It discovers every device on your network, scans them for known vulnerabilities, maps your topology as it changes, and classifies suspicious activity into an actionable threat feed.
 
-Everything runs **locally** — a privileged on-device agent does the network work, while a sandboxed UI renders it. **No cloud, no telemetry, nothing leaves your machine.** VANTA only ever inspects the local subnet you're connected to, and performs **detection only** — it never exploits or alters your devices.
+Everything runs **locally**. An on-device agent does the network work, while a sandboxed UI renders it. **No cloud, no telemetry.** Data only leaves your machine if you ask: downloading CISA's exploited-vulnerability catalog, or sending alerts to a webhook or ntfy URL you enter. VANTA only ever inspects the local subnet you're connected to, and performs **detection only**: it never exploits or alters your devices, and its router audit is read-only.
 
 > In one line: **see every device, every weakness, and every anomaly on your own network — without sending a single byte to the cloud.**
 
@@ -43,9 +43,12 @@ Everything runs **locally** — a privileged on-device agent does the network wo
 | 🖥️ | **Dashboard** | Security-health gauge, live interface throughput, at-risk systems, a 15-day threat trend with a 7-day-mean forecast, and an activity radar |
 | 📡 | **Devices** | Active, unprivileged discovery (ARP priming, NetBIOS, mDNS/TXT, SSDP/UPnP, LAN reverse DNS, offline OUI). Each device gets an evidence-scored type, presence history and 24 h uptime, plus trust/rename/notes |
 | 🌐 | **Network** | Live topology rings around the gateway with a WAN uplink, path view and a risk heatmap |
-| 🐞 | **Vulnerabilities** | Parallel, cancellable scans in three profiles. Read-only service probes, unauthenticated-access checks (Redis, Docker API, Elasticsearch, MQTT, FTP), TLS checks, optional `nmap -sV`, and curated offline CVE rules with CVSS |
-| 🚨 | **Threats & Alerts** | A de-duplicated event feed with an open → acknowledged → resolved lifecycle. Covers new devices, gateway MAC changes (ARP-spoof suspicion), DNS hijack, new open ports and new findings, with native notifications |
-| ⚙️ | **Settings & reports** | Sweep cadence, discovery sources, scan profile and auto-scan, notification threshold, retention. HTML/CSV/JSON report export |
+| 🛰️ | **Exposure** *(new in 1.1)* | Read-only router audit (UPnP IGD + NAT-PMP): every port your router forwards from the internet, the device behind it and whether it is risky, plus your external address and NAT type (public, carrier-grade, double NAT). New mappings raise alerts |
+| 🪤 | **Tripwires** *(new in 1.1)* | Optional decoy ports on this computer. Any device on your LAN that connects is probing your network: one touch is High, three ports in a minute is a Critical port-scan alert |
+| 🐞 | **Vulnerabilities** | Parallel, cancellable scans in three profiles. Read-only service probes, unauthenticated-access checks (Redis, Docker API, Elasticsearch, MQTT, FTP), TLS checks, optional `nmap -sV`, and curated offline CVE rules with CVSS. **CISA Known Exploited Vulnerabilities** badges flag what attackers are actively using *(1.1)* |
+| 🚨 | **Threats & Alerts** | A de-duplicated event feed with an open → acknowledged → resolved lifecycle. Rules cover new devices, gateway MAC changes, **ARP spoofing of any device** and **DHCP server changes** *(1.1)*, DNS hijack, new open ports, new findings, new port mappings and tripwire hits, with native notifications |
+| 📣 | **Integrations** *(new in 1.1)* | Webhook (JSON, optional HMAC signature) and ntfy push alerts above a chosen severity. **Background mode** keeps monitoring from the tray with the window closed |
+| ⚙️ | **Settings & reports** | Sweep cadence, discovery sources, scan profile and auto-scan, router audit interval, tripwire ports, intelligence, integrations, notification threshold, retention. HTML/CSV/JSON report export |
 
 ---
 
@@ -72,7 +75,7 @@ A two-process Electron app: a **sandboxed React renderer** (pure UI) talks throu
 ```mermaid
 flowchart TB
     subgraph R["🖥️  Renderer — React UI (sandboxed)"]
-        UI["VantaProvider → 8 views + drawers"]
+        UI["VantaProvider → 9 views + drawers"]
     end
     subgraph P["🔌  Preload — typed contextBridge"]
         API["window.vanta.*"]
@@ -99,7 +102,7 @@ flowchart TB
 - **Desktop shell:** Electron · `electron-vite` · `electron-builder`
 - **UI:** React 19 · TypeScript · Vite
 - **Agent:** TypeScript on Node 24. Uses `node:sqlite` (no native addons), `systeminformation`, `bonjour-service`, `oui-data`, and optional `nmap`
-- **Quality:** strict TypeScript, ESLint, Vitest unit/integration tests (agent + renderer), a Playwright Electron E2E suite, and GitHub Actions CI
+- **Quality:** strict TypeScript, ESLint, 233 Vitest unit/integration tests (agent + renderer), a Playwright Electron E2E suite, and GitHub Actions CI
 
 ---
 
@@ -131,6 +134,7 @@ npm run package  # installers: .dmg/.zip (macOS), NSIS .exe (Windows), AppImage/
 - [x] **Phase 5** — **Threats** rule engine (live feed + persistent store)
 - [x] **Phase 6** — Dashboard wiring + cross-platform installers
 - [x] **v1.0.0** — production rebuild: active discovery and identity, service/TLS/CVE scanning, threat lifecycle and ARP-spoof detection, SQLite, zero mock data, hardening, CI + E2E
+- [x] **v1.1.0** — Exposure view (router edge audit), LAN tripwires, ARP-conflict and DHCP-change rules, CISA KEV intelligence, webhook/ntfy integrations, tray background mode
 
 What's next lives in [docs/ROADMAP.md](./docs/ROADMAP.md). The first item is an optional
 elevated Rust sidecar for raw ARP. Requirements are in [docs/PRD.md](./docs/PRD.md), and the

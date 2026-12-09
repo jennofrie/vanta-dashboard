@@ -1,14 +1,21 @@
 # Project Guide — VANTA
 
-Instructions for any AI coding agent working in this repository. Keep this file
-concise; it is loaded into context on every session.
+Instructions for coding agents and contributors working in this repository. Keep this
+file concise; tools load it into context on every session.
 
 ## What this is
 
 VANTA is a cross-platform **Electron** desktop app that monitors the user's **own**
-local network: device discovery, vulnerability scanning, live topology, and a
-classified threat feed. The UI is a fixed design that must be reproduced at **99%
-visual fidelity** — do not redesign it.
+local network:
+- device discovery and identity;
+- vulnerability scanning;
+- live topology;
+- router edge exposure;
+- LAN tripwires;
+- a classified threat feed.
+
+The UI reproduces a fixed design at **99% visual fidelity**. Do not redesign it; new
+screens reuse its existing classes and tokens.
 
 ## Commands
 
@@ -24,9 +31,10 @@ npm run package  # build distributable (electron-builder)
 
 ## Architecture (read before editing)
 
-Two-process Electron app. Full detail in [ARCHITECTURE.md](./ARCHITECTURE.md), the v1.0
-technical spec in `docs/specs/`, requirements in `docs/PRD.md`, and the locked visual
-design spec under `docs/superpowers/specs/`.
+Two-process Electron app. Detailed references:
+- [ARCHITECTURE.md](./ARCHITECTURE.md): how it fits together;
+- `docs/specs/`: the v1.0 technical spec, the 1.1 edge-and-integrity spec, and the locked visual design spec;
+- `docs/PRD.md`: requirements.
 
 - `src/renderer/` — React UI. **Pure presentation. Never access the network here.**
   It talks to the agent only through `window.vanta.*`.
@@ -34,48 +42,66 @@ design spec under `docs/superpowers/specs/`.
   renderer and main.
 - `src/main/agent/` — the **Agent**. `agent.ts` is an Electron-free orchestrator with all
   OS access injected; `ipc.ts` wires the real dependencies. Folders:
-  - `network/`: interface + scope, sweep, neighbours, liveness, presence, network registry
-  - `identify/`: NetBIOS, mDNS, SSDP, rDNS, vendor, fingerprint
-  - `scan/`: ports, connect, probes/banners, TLS, nmap, CVE rules, findings, scanner
-  - `threats/`: rules + engine
-  - `store/`: `SqliteStore` on `node:sqlite`, legacy JSON import
-  - `util/`
+
+  | Folder | Contents |
+  |---|---|
+  | `network/` | interface and scope, sweep, neighbours, liveness, presence, network registry, DHCP server |
+  | `identify/` | NetBIOS, mDNS, SSDP, rDNS, vendor, fingerprint |
+  | `scan/` | ports, connect, probes/banners, TLS, nmap, CVE rules, findings, scanner |
+  | `edge/` | router audit: IGD/SOAP parsing (read-only actions only), NAT-PMP, audit flow, rules |
+  | `canary/` | tripwire rules and decoy listeners |
+  | `intel/` | CISA KEV parsing, finding enrichment, router-model matching |
+  | `integrations.ts` | webhook / ntfy payloads |
+  | `threats/` | rules and engine |
+  | `store/` | `SqliteStore` on `node:sqlite`, legacy JSON import |
+  | `util/` | shared helpers |
 
   Pure logic lives in pure functions with fixture tests.
-- `src/shared/types.ts` — every cross-process type (`Host`, `Device`, `Finding`, `HostScan`,
-  `ScanResult`, `ThreatEvent`, `ThreatsState`, `NetworkInfo`, `AgentStatus`, `Settings`,
-  `NetStats`, `VantaBridge`, …).
+- `src/shared/types.ts` — every cross-process type (`Host`, `Device`, `Finding`, `ScanResult`,
+  `ThreatEvent`, `EdgeState`, `CanaryState`, `IntelState`, `Settings`, `VantaBridge`, …).
 - Renderer state: one `VantaProvider` (`state.tsx`) holds every subscription; views read it
   via `useVanta()` (`context.ts`) and fire actions with `call()`.
 
 ## Conventions
 
-- **TypeScript** throughout. Prefer real types; avoid `any` unless truly necessary.
-- **React:** functional components + hooks, ES modules.
+- **TypeScript** throughout. Prefer real types; avoid `any`.
+- **React:** functional components + hooks, ES modules. No `setState` inside effects.
 - **Module boundaries:** agent logic stays in `src/main`; never import Node/network
   APIs into the renderer. Cross-process data must use a `src/shared` type.
+- **Settings arrive over IPC**: every field is clamped or validated in `settings.ts`.
 - **Visual fidelity:** preserve the original CSS (including `oklch` values) verbatim.
-  When a UI value can't be obtained for real, substitute an honest real value behind
-  the same visual element — never fake data. See the spec's "honest substitutions".
+  When a value can't be obtained for real, show an honest substitute — never fake data.
 - **Commits:** Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`, `refactor:`).
-- **Tests:** the parsers, classifiers, topology layout, threat rules, and scoring are
-  pure functions — cover them with fixture-driven unit tests. Renderer tests render
-  inside `VantaProvider` with `installMockBridge()` (`src/renderer/src/testing/`).
+- **Tests:** parsers, classifiers, rules and scoring are pure functions covered by
+  fixture tests. Agent features have an end-to-end test with injected fakes
+  (`agent.test.ts`, `agent.features.test.ts`). Renderer tests render inside
+  `VantaProvider` with `installMockBridge()` (`src/renderer/src/testing/`).
 - **Dev-only env vars** (ignored when packaged): `VANTA_USER_DATA` (isolated data dir),
   `VANTA_OFFLINE=1` (agent sees no interface → sends no packets; required for CI).
 
 ## Security rules (non-negotiable)
 
-- Scan **only** the local subnet of the active interface. Never scan internet hosts or
-  anything beyond the LAN.
+- Scan **only** the local subnet of the active interface. Never scan internet hosts.
+- The router audit sends only `GetExternalIPAddress` and `GetGenericPortMappingEntry` (plus
+  the NAT-PMP address query), to the gateway only. Never construct `AddPortMapping` or
+  `DeletePortMapping`.
+- Tripwires bind only to the LAN interface address, close each connection immediately, and
+  send nothing.
 - Run unprivileged by default; request elevation only for opt-in deep nmap scans.
-- No telemetry, no cloud calls, no data exfiltration. Everything stays local.
+- No telemetry. The only internet traffic is user-initiated or user-configured: the CISA
+  KEV download (one fixed URL) and webhook/ntfy delivery to endpoints the user enters.
 - Keep the renderer sandboxed: `contextIsolation: true`, `nodeIntegration: false`.
 
-## Current state — v1.0.0
+## Current state — v1.1.0
 
-All views are live with real LAN data and contain no mock data. Installers come from
-`npm run package`:
+Version 1.1.0 is a full LAN monitor with five additions:
+- router edge audit;
+- LAN tripwires;
+- ARP and DHCP integrity rules;
+- KEV intelligence;
+- webhook/ntfy integrations and a background tray mode.
+
+Installers come from `npm run package`:
 - macOS: dmg/zip
 - Windows: NSIS
 - Linux: AppImage/deb
@@ -84,9 +110,9 @@ CI (`.github/workflows/ci.yml`) runs typecheck, lint, unit and E2E tests. See
 [CHANGELOG.md](./CHANGELOG.md) and [docs/ROADMAP.md](./docs/ROADMAP.md).
 
 **Known pending items:**
-- Code signing and notarization are not configured; tagged CI builds are unsigned (roadmap R7).
-- Devices that ignore every unicast probe and never appear in the neighbour table can be
-  missed. A raw-ARP Rust sidecar is roadmap R1.
+- Code signing and notarization are not configured; tagged CI builds are unsigned (R7).
+- Devices that ignore every unicast probe can be missed. A raw-ARP sidecar is R1.
+- Launch at login is not implemented on Linux.
 
 ---
 

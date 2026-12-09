@@ -26,8 +26,18 @@ right to scan the target network.
   never write data, guess passwords or exploit anything.
 - **Least privilege:** the app runs unprivileged by default. Elevated privileges are
   requested only when you explicitly opt into deep scans that require them.
-- **No exfiltration:** VANTA makes no telemetry or cloud calls. All discovery, scan,
-  and event data stays in the local store on your machine.
+- **No exfiltration:** VANTA makes no telemetry calls, and all discovery, scan and event
+  data stays in the local store on your machine. The only internet traffic happens when
+  you ask for it:
+  - **"Download" Known Exploited Vulnerabilities:** one HTTPS GET to a fixed
+    www.cisa.gov URL that sends nothing about your network;
+  - **a webhook or ntfy URL you enter:** your own alerts are sent to that endpoint.
+- **Router audit is read-only:** VANTA sends only `GetExternalIPAddress` and
+  `GetGenericPortMappingEntry` UPnP actions, plus the NAT-PMP address query, and only
+  to the gateway's own address. It never creates or deletes port mappings.
+- **Tripwires are inert:** decoy listeners bind only to the LAN interface address,
+  accept a connection, record its source and close it immediately. Nothing is ever
+  sent back.
 - **Renderer isolation:** the UI runs sandboxed (`sandbox`, `contextIsolation: true`,
   `nodeIntegration: false`, CSP `connect-src 'none'`). It can reach the agent only
   through a minimal typed bridge. Every IPC call is checked for its sender origin and

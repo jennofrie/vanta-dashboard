@@ -1,8 +1,8 @@
-# VANTA — Product Requirements Document (v1.0)
+# VANTA — Product Requirements Document (v1.0, amended for 1.1)
 
 **Owner:** JD Digital Systems · **Date:** 2026-12-09 · **Status:** Active
 **Companion docs:** [Technical spec](./specs/2026-12-09-vanta-v1-technical-spec.md) ·
-[Roadmap](./ROADMAP.md) · [Original design spec](./superpowers/specs/2026-05-27-vanta-network-monitor-design.md)
+[1.1 spec](./specs/2026-12-10-vanta-1.1-edge-and-integrity.md) · [Roadmap](./ROADMAP.md) · [Original design spec](./specs/2026-05-27-vanta-visual-design.md)
 
 ---
 
@@ -26,11 +26,13 @@ the machine.
 center that runs entirely on their desktop.** It discovers every device, works out
 what each one is, finds real weaknesses (risky exposures, unauthenticated services,
 known-vulnerable versions, broken TLS), and raises a classified, de-duplicated
-threat feed. It never sends a byte to the cloud.
+threat feed. It never sends a byte to the cloud on its own. The only outbound requests are ones
+the user asks for: the CISA KEV download and alerts to their own webhook or ntfy endpoint.
 
 ### Principles
 
-1. **Local-only, always.** No telemetry, no cloud lookups, no accounts.
+1. **Local-only by default.** No telemetry, no automatic cloud lookups, no accounts. User-initiated
+   intelligence downloads and user-configured alert endpoints are the only exceptions (1.1).
 2. **Honest data.** Every number on screen is real. If a designed field can't be
    measured, an honest real value goes behind the same visual element, and the label
    says what it is.

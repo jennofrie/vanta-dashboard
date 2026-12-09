@@ -6,6 +6,47 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.1.0] — 2026-12-10
+
+Edge exposure, tripwires, network integrity and threat intelligence. Design spec:
+[`docs/specs/2026-12-10-vanta-1.1-edge-and-integrity.md`](./docs/specs/2026-12-10-vanta-1.1-edge-and-integrity.md).
+
+### Added
+- **Exposure view and router edge audit:** read-only UPnP IGD and NAT-PMP queries list
+  every port your router forwards from the internet, with:
+  - the device behind each mapping and a risk flag;
+  - the external address and NAT type (public, carrier-grade, double NAT).
+
+  New mappings raise `UPNP_MAPPING` alerts; risky ones are High even on the first audit.
+  A changed public address is logged. VANTA never adds or removes mappings.
+- **LAN tripwires (opt-in):** decoy listeners on this computer (default 1433, 2323, 3389,
+  5900, 8081, 9200).
+  - Any LAN connection raises `CANARY_TOUCH` (High); three ports in a minute raise
+    `CANARY_SCAN` (Critical).
+  - Per-device ignore toggle for monitoring tools you run.
+  - Busy ports are skipped, and VANTA never reports its own decoys when scanning this computer.
+- **Integrity rules:** `ARP_CONFLICT` when a device answers for another known device's
+  address (ARP spoofing), and `DHCP_SERVER_CHANGE` when this computer's lease comes from
+  a different DHCP server (rogue DHCP). The DHCP server is detected on macOS, Linux
+  (NetworkManager) and Windows and shown in the Exposure view.
+- **Known Exploited Vulnerabilities:** one-click download of CISA's catalog.
+  - CVE findings that attackers actively exploit get a KEV badge, sort first, have an
+    "Exploited" filter and show CISA's required action.
+  - The router's model is matched against the catalog (vendor plus model number) and
+    shown as router advisories, with a `ROUTER_ADVISORY` alert.
+- **Integrations (opt-in):** webhook (JSON, optional HMAC-SHA256 signature) and ntfy push
+  notifications for new alerts above a chosen severity, with a test button.
+- **Background mode:** keep monitoring from the tray / menu bar with the window closed;
+  launch at login on macOS and Windows.
+- Help topics for every new feature; 42 new tests (233 total) and new E2E checks.
+
+### Changed
+- Network info includes the DHCP server; settings gain `edge`, `canary`, `integrations`
+  and `background` sections (older stored settings get defaults).
+- "Clear all data" keeps the downloaded KEV catalog (reference data, not your data).
+- The agent guide is now the vendor-neutral `AGENTS.md`. The original design spec moved
+  to `docs/specs/`, and the completed phase-by-phase plans were removed.
+
 ## [1.0.0] — 2026-12-09
 
 A production rebuild of the agent and a full wiring of the UI. The design is unchanged;
@@ -200,10 +241,9 @@ on the previous code.
 
 ### Earlier — design & scaffolding
 - Project scaffold: Vite + React 19 + TypeScript.
-- Approved design specification
-  (`docs/superpowers/specs/2026-05-27-vanta-network-monitor-design.md`) and Phase 1
-  implementation plan (`docs/superpowers/plans/`).
-- Project documentation: `README`, `AGENTS.md`, `ARCHITECTURE`, `CONTRIBUTING`,
+- Approved design specification (now `docs/specs/2026-05-27-vanta-visual-design.md`)
+  and phase-by-phase implementation plans (completed; removed in 1.1).
+- Project documentation: `README`, agent guide (now `AGENTS.md`), `ARCHITECTURE`, `CONTRIBUTING`,
   `SECURITY`, and this changelog.
 
 ---
