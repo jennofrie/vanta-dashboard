@@ -12,7 +12,9 @@ the design of shipped work lives in [`docs/specs/`](./specs/).
   targeted `nmap -oX`; curated offline CVE rules
 - Threat lifecycle (ack/resolve), de-dup, ARP-spoof & DNS-change rules, notifications
 - Zero mock data; Settings, Help, search, device & finding drawers, report export
-- Hardening (IPC sender validation, navigation/permission lockdown), logging, CI
+- Hardening (IPC sender validation, navigation/permission lockdown), logging
+- App icon, Linux AppImage + deb, macOS dmg/zip, Windows NSIS; CI with an offline
+  Electron E2E suite; unsigned installers on version tags
 
 ## Next
 | ID | Item | Why | Notes |

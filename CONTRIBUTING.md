@@ -6,7 +6,7 @@ maintain.
 ## Development setup
 
 ```bash
-npm install
+npm install      # Node.js 22.13+ (24 recommended)
 npm run dev      # app with HMR
 ```
 
@@ -17,7 +17,8 @@ The app must remain fully functional without it (progressive enhancement).
 
 1. Branch from `main`: `feat/<short-name>`, `fix/<short-name>`, or `docs/<short-name>`.
 2. Make focused changes. Keep the design's visual fidelity intact.
-3. Run `npm run lint`, `npm run build`, and `npm test` before opening a PR.
+3. Run `npm run lint`, `npm run build` (includes typecheck), `npm test`, and
+   `npm run e2e` before opening a PR. CI runs the same checks.
 4. Open a pull request describing **what** changed and **why**.
 
 ## Commit messages
@@ -47,8 +48,13 @@ chore: bump electron-builder
 ## Testing
 
 The parsers, device classifier, topology layout, threat rules, and scoring are pure
-functions — cover them with fixture-driven unit tests. Use a mock host set for
-pipeline integration tests; do not require a live network in CI.
+functions — cover them with fixture-driven unit tests. Use fakes for pipeline
+integration tests (`src/main/agent/agent.test.ts`, `src/main/agent/testing/fixtures.ts`).
+Renderer tests use `installMockBridge()`.
+
+**Never require a live network in CI.** The E2E suite starts the app with
+`VANTA_OFFLINE=1`, so the agent sends no packets. A CI runner's subnet is shared cloud
+infrastructure, not a LAN you are authorized to scan.
 
 ## Security
 

@@ -189,6 +189,9 @@ export function mqttConnectPacket(): Buffer {
   return Buffer.concat([Buffer.from([0x10, remaining]), varHeader, payload])
 }
 
+/** MQTT DISCONNECT: pipelined after CONNECT so the broker sees a clean session end. */
+export const MQTT_DISCONNECT = Buffer.from([0xe0, 0x00])
+
 export type MqttAuth = 'anonymous' | 'auth-required' | 'unknown'
 /** CONNACK return code 0 = accepted without credentials; 4/5 = bad credentials / not authorised. */
 export function parseMqttConnack(buf: Buffer): MqttAuth {

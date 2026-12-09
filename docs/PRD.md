@@ -134,7 +134,7 @@ Priorities: **P0** = must ship; **P1** = should ship; **P2** = roadmap.
 | ID | Requirement | Pri |
 |---|---|---|
 | S1 | On-demand and scheduled scans. Hosts scanned in parallel with progress and **cancel**. Never stuck | P0 |
-| S2 | Port profiles: quick (~30), standard (~90), extended (~200) | P0 |
+| S2 | Port profiles: quick (34), standard (125), extended (1,113: ports 1–1024 plus common high service ports) | P0 |
 | S3 | Banner and service identification without nmap: SSH, FTP, SMTP, POP3/IMAP, HTTP(S) Server and title, RTSP, MySQL, Redis, Memcached, MQTT, Docker API, Elasticsearch | P0 |
 | S4 | Unauthenticated-access checks (read-only): Redis, Docker API, Elasticsearch, Memcached, MQTT anonymous, FTP anonymous | P0 |
 | S5 | TLS checks: expired, expiring soon, or self-signed certificate; legacy TLS 1.0/1.1 accepted | P0 |
@@ -172,7 +172,7 @@ Priorities: **P0** = must ship; **P1** = should ship; **P2** = roadmap.
 | P1 | Electron 45 (supported major). SQLite persistence via built-in `node:sqlite` (no native addon). Migrates the legacy JSON store | P0 |
 | P2 | Hardening: single instance; navigation, new-window and permission lockdown; IPC sender verification and argument validation; CSP | P0 |
 | P3 | Graceful shutdown; structured local log file with rotation; renderer error boundary | P0 |
-| P4 | Lint, strict typecheck (really runs), unit and integration tests, production build, Electron smoke test | P0 |
+| P4 | Lint, strict typecheck (really runs), unit and integration tests, production build, Electron E2E suite in CI (agent offline) | P0 |
 | P5 | App icon; electron-builder config for dmg / nsis / AppImage; CI on all three OSes | P1 |
 
 ## 7. Key decisions
@@ -222,3 +222,15 @@ cloud sync · multi-site agents · ML anomaly models.
 ---
 
 Maintained by **JD Digital Systems**.
+
+---
+
+### Implementation notes (v1.0 as shipped)
+- **S5:** an expired certificate is reported as **Medium**, not High. On a LAN it is a
+  hygiene issue that trains users to click through warnings; it is not a direct
+  exploit. Expiring-soon and self-signed are Low; legacy TLS 1.0/1.1 is Medium.
+- **S4:** Memcached is confirmed by an unauthenticated `version` probe and reported as
+  a port-exposure finding (Medium), since Memcached has no authentication by default.
+- **Status:** every P0 requirement above is implemented and covered by unit,
+  integration or E2E tests. See [CHANGELOG](../CHANGELOG.md) for the release notes.
+

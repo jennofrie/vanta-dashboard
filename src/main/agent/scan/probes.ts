@@ -6,7 +6,7 @@ import { exchange } from './connect'
 import { TLS_PORTS, WELL_KNOWN } from './ports'
 import {
   mqttConnectPacket, parseDockerVersion, parseElasticRoot, parseFtpBanner, parseHttpResponse, parseMailGreeting,
-  parseMemcachedVersion, parseMqttConnack, parseMysqlHandshake, parseRedisPing, parseRtspServer, parseServerHeader,
+  parseMemcachedVersion, parseMqttConnack, MQTT_DISCONNECT, parseMysqlHandshake, parseRedisPing, parseRtspServer, parseServerHeader,
   parseSmtpBanner, parseSshBanner, type MqttAuth, type ProductVersion, type RedisAuth
 } from './banners'
 
@@ -173,7 +173,7 @@ export async function probeService(ip: string, port: number, signal?: AbortSigna
         break
       }
       case 1883: {
-        const b = await ex(ip, port, { send: mqttConnectPacket(), signal })
+        const b = await ex(ip, port, { send: Buffer.concat([mqttConnectPacket(), MQTT_DISCONNECT]), signal })
         const auth = b ? parseMqttConnack(b) : 'unknown'
         if (auth !== 'unknown') {
           out.service = 'mqtt'

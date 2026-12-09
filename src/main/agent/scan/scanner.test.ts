@@ -206,4 +206,16 @@ describe('network I/O against loopback', () => {
     expect(res.port).toMatchObject({ product: 'vsftpd', version: '3.0.3' })
     expect(res.flags.ftpAnonymous).toBe(true)
   })
+
+  it('probeService detects anonymous MQTT and ends the session cleanly', async () => {
+    let received = Buffer.alloc(0)
+    const port = await listen((s) => s.on('data', (d) => {
+      received = Buffer.concat([received, d])
+      if (received[0] === 0x10) s.write(Buffer.from([0x20, 0x02, 0x00, 0x00]))
+      if (received.subarray(-2).equals(Buffer.from([0xe0, 0x00]))) s.end()
+    }))
+    const res = await probeService('127.0.0.1', 1883, undefined, (ip, _p, o) => exchange(ip, port, o))
+    expect(res.flags.mqtt).toBe('anonymous')
+    expect(received.subarray(-2)).toEqual(Buffer.from([0xe0, 0x00]))
+  })
 })

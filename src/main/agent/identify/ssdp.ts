@@ -133,18 +133,28 @@ export function ssdpDiscover(windowMs = 2500, bindIp?: string): Promise<Map<stri
   })
 }
 
-/** Fetch + parse a UPnP description (≤64 KB, 2.5 s). Returns null on any failure. */
-export function fetchDescription(url: string): Promise<SsdpDescription | null> {
+/**
+ * Fetch + parse a UPnP description (≤64 KB). Returns null on any failure.
+ * `timeout` on http.get is only an *idle* timeout: a device trickling one byte per second would
+ * keep it open for hours and stall the sweep, so an overall deadline bounds the whole request.
+ */
+export function fetchDescription(url: string, deadlineMs = 4000): Promise<SsdpDescription | null> {
   return new Promise((resolve) => {
     let settled = false
+    let req: http.ClientRequest | undefined
+    const timer = setTimeout(() => {
+      req?.destroy()
+      done(null)
+    }, deadlineMs)
     const done = (v: SsdpDescription | null) => {
       if (!settled) {
         settled = true
+        clearTimeout(timer)
         resolve(v)
       }
     }
     try {
-      const req = http.get(url, { timeout: 2500, headers: { 'User-Agent': 'VANTA/1.0 UPnP/1.1' } }, (res) => {
+      req = http.get(url, { timeout: 2500, headers: { 'User-Agent': 'VANTA/1.0 UPnP/1.1' } }, (res) => {
         if ((res.statusCode ?? 0) >= 400) {
           res.resume()
           done(null)
@@ -155,7 +165,7 @@ export function fetchDescription(url: string): Promise<SsdpDescription | null> {
         res.on('data', (c: Buffer) => {
           size += c.length
           if (size > 65_536) {
-            req.destroy()
+            req?.destroy()
             done(null)
             return
           }
@@ -165,7 +175,7 @@ export function fetchDescription(url: string): Promise<SsdpDescription | null> {
         res.on('error', () => done(null))
       })
       req.on('timeout', () => {
-        req.destroy()
+        req?.destroy()
         done(null)
       })
       req.on('error', () => done(null))

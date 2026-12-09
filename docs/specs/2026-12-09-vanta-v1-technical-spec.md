@@ -75,8 +75,11 @@ interface ThreatEvent {
 Every sweep (default 60 s, configurable 20–3,600 s, never overlapping):
 
 1. **Interface & scope** (`network/iface.ts`, pure `selectInterface`). Pick the
-   non-internal IPv4 interface whose CIDR contains the default gateway. Fall back to
-   the first non-internal IPv4. Derive the CIDR, and `targets = enumerate(cidr)`
+   physical, non-internal IPv4 interface whose CIDR contains the default gateway. Fall
+   back to the first physical one. Tunnels, VPNs, container bridges and VM adapters are
+   never eligible (`isVirtualInterface`, which also matches Windows adapter names). With
+   a full-tunnel VPN the gateway sits inside the tunnel, and sweeping it would reach a
+   remote network. If only virtual interfaces exist, nothing is monitored. Derive the CIDR, and `targets = enumerate(cidr)`
    capped at 1,024. A larger subnet sweeps the /22 containing our own IP. Network,
    broadcast and our own address are excluded.
 2. **Prime + NetBIOS** (`identify/netbios.ts`). One UDP socket sends an NBSTAT
@@ -94,9 +97,11 @@ Every sweep (default 60 s, configurable 20–3,600 s, never overlapping):
    9100, 7000]` stops at the first answer. `ECONNREFUSED` counts as alive, and the
    RTT becomes the latency. Otherwise the system `ping` runs once (platform flags;
    RTT parsed). Concurrency is 24.
-6. **Enrichment.** Vendor via `oui-data` longest prefix (MA-S 9 → MA-M 7 → MA-L 6).
+6. **Enrichment.** UPnP description fetches have an overall 4 s deadline as well as the
+   idle timeout, because a device trickling bytes must not stall the sweep. Vendor via `oui-data` longest prefix (MA-S 9 → MA-M 7 → MA-L 6).
    A private MAC is one with bit `0x02` of the first octet set. Reverse DNS runs only
-   when the first resolver is private or inside the CIDR (1.5 s timeout). An SSDP
+   through a resolver inside the LAN CIDR (1.5 s timeout). A private resolver elsewhere,
+   such as a VPN's DNS, is a third party and is never used. An SSDP
    description is fetched only from `LOCATION` URLs whose host equals the responding
    in-scope IP, over plain HTTP, ≤ 64 KB, at most every 6 h per device.
 7. **Merge & classify** (`identify/fingerprint.ts`). Evidence-scored (§3.1).
@@ -131,16 +136,35 @@ shown in the device drawer.
 
 - **Targets:** online, in-scope hosts (optionally a MAC subset), excluding none. Our
   own host is included: self-exposure matters.
-- **Host concurrency 4. Ports per host:** concurrency 48, timeout 700 ms.
-- **Per open port:** a `probeService` chosen by port (§4.1), timeout 2.5 s, at most
-  16 KB read. TLS ports also run `inspectTls` (§4.2).
+- **Scope re-validation:** the sweep context can be stale, because the machine may change
+  networks between sweeps. A scan therefore starts only if:
+  - the interface still holds our IP and netmask (`interfaceStillActive`),
+  - the default gateway IP is unchanged,
+  - the gateway still answers with the recorded MAC (one TCP knock refreshes a stale
+    ARP entry).
+
+  Otherwise it refuses, and the agent re-sweeps instead. Each host is re-checked just
+  before it is touched, and a scope loss stops the scan ("Network changed — scan
+  stopped"). A sweep that sees a different network or interface cancels any running scan.
+- **Data races:** `clearData()` and `forgetDevice()` bump generation counters. A sweep
+  that started earlier discards its results. A scan persists only hosts that still exist,
+  and persists nothing if data was cleared while it ran.
+- **Host concurrency 4. Ports per host:** concurrency 48 (64 for Extended); connect
+  timeout 600 / 700 / 800 ms for Quick / Standard / Extended.
+- **Per open port:** a `probeService` chosen by port (§4.1), 6 probes in parallel per
+  host, timeout 2.5 s, at most 16 KB read. TLS ports also run `inspectTls` (§4.2),
+  3 in parallel.
 - **nmap**, when installed and enabled:
-  `nmap -sV -Pn -T4 --version-light -p <open> -oX - <ip>` (90 s timeout per host).
-  `parseNmapXml` gives product, version and CPE, and nmap results win over banners.
+  `nmap -sV -Pn -n -T4 --version-light --host-timeout 90s -p <open> -oX - <ip>`
+  (only already-open ports; `-n` so nmap never does its own DNS). `parseNmapXml`
+  gives product, version and CPE, and nmap results win over banners. Availability is
+  cached for 10 minutes.
 - **Findings:** `exposureFindings` (port-risk table) + `checkFindings` (probe results)
   + `tlsFindings` + `matchCves` (product, version).
-- **Progress** pushes are throttled to ≥ 250 ms. `AbortController` handles cancel.
-  `finally` always clears `scanning`.
+- **Progress** is pushed when each host starts and finishes (≤ 2 pushes per host).
+  `AbortController` handles cancel. A host interrupted by a cancel is **not**
+  persisted, so a partial result never resolves findings. `finally` always clears
+  `scanning`.
 - **Persist:** findings get `firstSeen` from the store. For each scanned host, any
   previous finding that is absent now is marked resolved. A scan-history row stores
   the counts by severity.
@@ -157,14 +181,16 @@ shown in the device drawer.
 | 554 | RTSP `OPTIONS` | Server | — |
 | 3306 | read handshake | MySQL/MariaDB version | — |
 | 6379 | `PING` | `+PONG` | unauthenticated Redis → Critical |
-| 11211 | `version` | version | unauthenticated Memcached → High |
+| 11211 | `version` | version | Memcached exposed (no auth by default) → Medium |
 | 1883 | MQTT CONNECT (no creds) → CONNACK 0 → DISCONNECT | broker accepts anon | anonymous MQTT → High |
 | 2375 | `GET /version` | Docker version | unauthenticated Docker API → Critical |
 | 9200 | `GET /` | ES version | unauthenticated Elasticsearch → High |
 
 ### 4.2 TLS
 `tls.connect({ rejectUnauthorized: false })` reads the peer certificate:
-- expired → High
+- expired → Medium. On a LAN this is a hygiene finding, not a direct exploit. The
+  real risk is that it trains people to click through browser warnings. (The PRD
+  draft said High; Medium was chosen during implementation.)
 - expires in < 14 days → Low
 - self-signed (issuer equals subject) → Low
 
@@ -192,19 +218,31 @@ produce `EventDraft[]`, each with a **fingerprint**.
 
 | Rule | Fingerprint | Severity | Auto-resolve |
 |---|---|---|---|
-| `BASELINE` | `BASELINE` | Low | — |
-| `NEW_DEVICE` | `NEW_DEVICE|mac` | Medium | when trusted |
-| `DEVICE_OFFLINE` (stationary classes only) | `DEVICE_OFFLINE|mac` | Low | back online |
-| `IP_CHANGED` | `IP_CHANGED|mac|ip` | Low | — |
-| `GATEWAY_CHANGE` | `GATEWAY_CHANGE|ip` | High | — |
-| `GATEWAY_MAC_CHANGE` (ARP-spoof suspicion) | `GATEWAY_MAC_CHANGE|mac` | Critical | — |
-| `DNS_CHANGE` | `DNS_CHANGE|servers` | High | — |
+| `BASELINE` *(informational)* | `BASELINE|networkId` | Low | stored resolved |
+| `NETWORK_CHANGE` *(informational)* | `NETWORK_CHANGE|networkId` | Low | stored resolved |
+| `NEW_DEVICE` | `NEW_DEVICE|mac` | Medium (High if gateway) | when trusted |
+| `DEVICE_OFFLINE` (stationary classes only) | `DEVICE_OFFLINE|mac` | Low (Medium for cameras) | back online |
+| `IP_CHANGED` *(informational)* | `IP_CHANGED|mac|ip` | Low | stored resolved |
+| `GATEWAY_CHANGE` | `GATEWAY_CHANGE|networkId|ip` | High | — |
+| `GATEWAY_MAC_CHANGE` (ARP-spoof suspicion) | `GATEWAY_MAC_CHANGE|networkId|mac` | Critical | — |
+| `GATEWAY_MAC_CHANGE` (several MACs claim the gateway IP) | `GATEWAY_MAC_CHANGE|multi|mac` | High | — |
+| `DNS_CHANGE` | `DNS_CHANGE|networkId|servers` | High if a public resolver was added, else Medium | — |
 | `NEW_OPEN_PORT` (host previously scanned) | `NEW_OPEN_PORT|mac|port` | Low (Medium if risky) | port closes |
 | `NEW_FINDING` | `NEW_FINDING|findingKey` | = finding | finding resolved |
 | `HOST_FINDINGS` (host's first scan, ≥1 High+) | `HOST_FINDINGS|mac` | worst | — |
 
+**Network identity:** `network/registry.ts` maps a signature `ssid|cidr|gatewayIp` to a
+stable `networkId` (the gateway MAC first seen there). Joining a *different* network
+yields `NETWORK_CHANGE` and a fresh baseline. The *same* signature with a new gateway
+MAC yields `GATEWAY_MAC_CHANGE`, never a silent re-baseline. Devices from other
+networks stay in the store but are hidden from the current view.
+
 **De-dup:** a draft is dropped if an open or acknowledged event with the same
 fingerprint exists, or if one was resolved within the 30-minute cooldown.
+Informational events are inserted already resolved, so they never inflate counts.
+
+**Acknowledging with intent:** acknowledging `NEW_DEVICE` marks the device trusted;
+acknowledging a single-MAC `GATEWAY_MAC_CHANGE` accepts the new MAC as the baseline.
 **Lifecycle:** open → acknowledged → resolved. `activeCount` = open Critical + High.
 
 **Notifications:** new events ≥ `minSeverity` produce at most one OS notification
@@ -224,17 +262,23 @@ migrations.
 | `host_scans` | mac | Latest `HostScan` JSON |
 | `scans` | id | Scan history (ts, duration, counts) |
 | `samples` | ts | Per-sweep device counts (sparklines) |
-| `kv` | key | Settings, gateway IP/MAC, DNS servers, baseline flag |
+| `kv` | key | `settings`, `network.registry` (per-network gateway MAC, DNS), `sweep.lastAt` |
 
 On first run, a legacy `vanta-state.json` is imported (hosts and events, with `ts`
 synthesized from the file's mtime) and renamed `*.migrated`. Retention pruning runs
-daily.
+every 6 h and whenever `retentionDays` changes. Only *resolved* events are pruned;
+open and acknowledged events are still live (they de-duplicate repeats).
+Presence sessions left open by a crash are closed at the last recorded sweep on
+start.
 
 ## 7. IPC contract
 
-Every handler is registered through `secureHandle(channel, validator, fn)`. It
-verifies `event.senderFrame.url` is the app's own renderer origin and validates the
-arguments; anything else rejects.
+Every handler is registered through one `handle(channel, fn)` wrapper in
+`agent/ipc.ts`. It checks `isTrustedSender(event.senderFrame.url)` (the bundled
+`file://` renderer, or the dev-server origin in development) and rejects anything
+else. Arguments are validated inside the Agent methods: MAC/ID shape checks, enum
+checks, and `sanitizeSettings` (clamps numbers, drops unknown keys). Errors are
+logged in full and re-thrown to the renderer with the message only.
 
 | Bridge method | Channel | Notes |
 |---|---|---|
@@ -259,9 +303,15 @@ reverseDns: true }` · `notifications { enabled true, minSeverity 'High' }` ·
 ## 9. Hardening
 - Single-instance lock.
 - `will-navigate` / `will-redirect` deny outside the app origin.
-- `setWindowOpenHandler` → deny.
+- `setWindowOpenHandler` → deny in-app windows. Only `https:` links to an allowlisted
+  documentation host (`EXTERNAL_LINK_HOSTS`: NVD, Docker, Redis, PHP) open in the system
+  browser. A unit test extracts every reference URL from the scan engine and asserts it
+  is on the allowlist.
+- Dev only: in-app navigation is allowed solely within the dev server's exact origin.
 - Permission request/check handlers → deny.
-- CSP meta: `connect-src 'none'`.
+- CSP meta: `connect-src 'none'`, `font-src 'self'`. Vite never inlines assets as
+  `data:` URIs (`assetsInlineLimit: 0`), so the policy holds without exceptions.
+- `will-attach-webview` → deny.
 - The sandboxed preload exposes only functions.
 - `before-quit` → `agent.stop()`: abort scan, stop schedulers, destroy sockets,
   close the DB.
@@ -275,8 +325,21 @@ reverseDns: true }` · `notifications { enabled true, minSeverity 'High' }` ·
   threat rules and de-dup; settings sanitizer; topology; health; forecast.
 - **Integration:** SqliteStore on `:memory:`; the agent pipeline against fake probes.
 - **Renderer:** views rendered against a fake bridge carrying realistic payloads.
-- **Smoke:** Playwright `_electron` under Xvfb boots the packaged-layout build and
-  walks every tab with no console errors.
+- **E2E** (`npm run e2e`, `e2e/app.e2e.ts`): Playwright `_electron` under Xvfb boots
+  the built app with an isolated data dir (`VANTA_USER_DATA`) and the agent offline
+  (`VANTA_OFFLINE=1`, so no interface and no packets: CI runners are not anyone's
+  LAN). It checks:
+  - renderer isolation (no `require` / `process`; the bridge can't be modified),
+  - the bridge and agent status,
+  - the honest no-network state,
+  - every view,
+  - settings persistence,
+  - sanitising of hostile IPC input,
+  - zero console errors.
+
+  Both environment variables are ignored in packaged builds.
+- **CI** (`.github/workflows/ci.yml`): typecheck, lint, unit and E2E on every push
+  and PR. Version tags also build unsigned installers for macOS, Windows and Linux.
 
 ---
 

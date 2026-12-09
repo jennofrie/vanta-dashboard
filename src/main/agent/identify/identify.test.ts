@@ -32,7 +32,7 @@ describe('vendor lookup', () => {
 describe('reverse DNS policy', () => {
   it('only uses LAN resolvers (never leaks PTR queries to public DNS)', () => {
     expect(pickLanResolver(['192.168.1.1', '1.1.1.1'], '192.168.1.0/24')).toBe('192.168.1.1')
-    expect(pickLanResolver(['10.0.0.53'], '192.168.1.0/24')).toBe('10.0.0.53')
+    expect(pickLanResolver(['10.0.0.53'], '192.168.1.0/24')).toBeNull() // e.g. VPN DNS: not the LAN
     expect(pickLanResolver(['8.8.8.8', '1.1.1.1'], '192.168.1.0/24')).toBeNull()
     expect(pickLanResolver(['127.0.0.53'], '192.168.1.0/24')).toBeNull()
   })

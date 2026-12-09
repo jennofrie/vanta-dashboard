@@ -124,14 +124,17 @@ export function netbiosSweep(targets: string[], opts: NetbiosSweepOpts = {}): Pr
       }
       resolve(results)
     }
+    let bound = false
     socket.on('error', () => {
-      /* ICMP unreachable etc. — ignore */
+      // ICMP unreachable etc. are ignorable once running; a bind failure must still end the sweep.
+      if (!bound) finish()
     })
     socket.on('message', (msg, rinfo) => {
       const info = parseNbstatResponse(msg)
       if (info) results.set(rinfo.address, info)
     })
     socket.bind(0, () => {
+      bound = true
       let i = 0
       const names = opts.names ?? true
       const query = names ? encodeNbstatQuery(0x5641) : Buffer.from([0])

@@ -1,98 +1,136 @@
 # Architecture
 
-A high-level map of how VANTA is put together. For the full rationale and per-tab data
-wiring, see the design spec in
-[`docs/superpowers/specs/2026-05-27-vanta-network-monitor-design.md`](./docs/superpowers/specs/2026-05-27-vanta-network-monitor-design.md).
+A map of how VANTA v1.0 fits together.
+- Requirements: [`docs/PRD.md`](./docs/PRD.md).
+- Algorithms and contracts: [`docs/specs/2026-12-09-vanta-v1-technical-spec.md`](./docs/specs/2026-12-09-vanta-v1-technical-spec.md).
+- Locked visual design: [original design spec](./docs/superpowers/specs/2026-05-27-vanta-network-monitor-design.md).
 
 ## Process model
 
-VANTA is a two-process Electron application following Electron security best practice
-(`contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`).
+VANTA is a two-process Electron app. The UI is a sandboxed web page that can only *ask*,
+and the main process holds the agent that does all the network work.
+
+**Analogy:** a bank. The renderer is the lobby, where customers see their balances
+on screens but can't touch the vault. The preload bridge is the teller window: a fixed list of
+requests, each checked. The agent is the back office, the only place with keys to the network.
 
 ```
-┌──────────────────────────────────────────────────────────────┐
-│ Renderer  (Vite + React 19 + TS)                               │
-│   The VANTA dashboard UI. Pure presentation, no network.       │
-│   Hooks: useDevices, useTopology, useNetStats, useScan,        │
-│          useThreats, useHealthScore, useForecast               │
-│        │  calls window.vanta.* only                            │
-│ Preload bridge  (typed, minimal contextBridge surface)         │
-│   window.vanta.ping / devices / stats / scan / threats         │
-└────────┬───────────────────────────────────────────────────────┘
-         │  typed IPC (request/response + event push)
-┌────────▼───────────────────────────────────────────────────────┐
-│ Main process  ("the Agent" — TypeScript/Node, privileged)       │
-│   scheduler(45s) → discovery → vendor → classify               │
-│                  ↘ delta → rules → threats → IPC push           │
-│   statsScheduler(3s) → netStats → IPC push                     │
-│   doScan (on-demand) → portscan → nmap-sV → vulns → IPC push   │
-│   store (JsonFileStore, userData/vanta-state.json)              │
-└──────────────────────────────────────────────────────────────────┘
+┌───────────────────────────────────────────────────────────────────────┐
+│ Renderer — React 19 (sandbox, contextIsolation, no Node, CSP)          │
+│   VantaProvider (state.tsx): one IPC listener per channel              │
+│   views/*  ·  Drawers  ·  ⌘K search  ·  pure helpers (topology,        │
+│   health, forecast, format)                                            │
+│        │ window.vanta.*  (only functions are exposed)                  │
+│ Preload — contextBridge (.cjs; sandboxed preloads must be CommonJS)    │
+└────────┬──────────────────────────────────────────────────────────────┘
+         │ ipcRenderer.invoke('vanta:<ns>:<method>')  ·  push 'vanta:<channel>'
+┌────────▼──────────────────────────────────────────────────────────────┐
+│ Main process                                                           │
+│   index.ts   window, single-instance lock, navigation/permission lock  │
+│   ipc.ts     startRuntime(): wires real OS deps → Agent, registers     │
+│              handlers behind isTrustedSender, report export dialog     │
+│   Agent      Electron-free orchestrator (dependency-injected):         │
+│     sweep loop ─► network/sweep ─► registry ─► threats/rules ─► engine │
+│     scan       ─► scan/scanner ─► findings ─► threats/rules ─► engine  │
+│     stats loop ─► netstats      maintenance loop ─► store.prune        │
+│     store: SqliteStore (node:sqlite, WAL) at {userData}/vanta.db       │
+└────────────────────────────────────────────────────────────────────────┘
 ```
+
+The `Agent` class imports nothing from Electron. All OS access, including sockets, the
+neighbour table, `nmap`, notifications and window broadcasts, is injected. As a result
+`agent.test.ts` can run the full sweep → threat → scan pipeline against fakes.
 
 ## Agent modules (`src/main/agent/`)
 
-| Module | Responsibility |
-|--------|----------------|
-| `discovery` | ARP table parse + mDNS (bonjour) → `DiscoveredHost[]` |
-| `vendor` | MAC OUI → manufacturer (offline `oui-data` JSON DB) |
-| `classify` | hostname/services/vendor → `DeviceClass` + icon + role |
-| `portscan` | Pure-Node TCP connect scan over `COMMON_PORTS` (24 ports, DI probe) |
-| `nmap` | Parse `nmap -sV` normal output → `OpenPort[]` with service/version |
-| `severity` | Port-risk curated table → `EXPOSURE-*` heuristic findings |
-| `scan` | Orchestrate port scan + nmap version enrichment + findings (DI) |
-| `rules` | Pure rule engine: 5 rules over discovery/scan deltas → `ThreatEvent[]` |
-| `netstats` | Rolling RX/TX Mb/s accumulator for sparklines |
-| `scheduler` | Non-overlapping interval scheduler (immediate first run) |
-| `probes` | Real OS adapters: `arpScan`, `mdnsScan`, `tcpProbe`, `hasNmap`, `runNmap`, `netStats`, `getGatewayIp` |
-| `jsonFileStore` | JSON-backed persistent store (`Store` interface; SQLite deferred — `better-sqlite3` pending Electron 42 V8 fix) |
-| `ipc` | Bootstrap all schedulers, register IPC handlers, push events to renderer |
+| Area | Module | Responsibility |
+|---|---|---|
+| Orchestration | `agent.ts` | Loops (sweep, stats, auto-scan, maintenance), settings, device projection, threat ack/resolve, broadcast |
+| | `ipc.ts` | Real dependency wiring, `vanta:*` handlers, report save dialog, `VANTA_OFFLINE` (dev only) |
+| | `scheduler.ts` | `Loop`: non-overlapping, dynamic interval, `trigger()` / `reschedule()` |
+| | `settings.ts` | `sanitizeSettings` / `mergeSettings`: clamps, enums, drops unknown keys |
+| | `projection.ts` | `Host` + scan + findings → UI `Device` |
+| | `security.ts` | `isTrustedSender` for IPC frames |
+| | `report.ts` | HTML / CSV / JSON export with HTML escaping and CSV formula-injection guard |
+| | `netstats.ts` | RX/TX Mb/s accumulator + sparkline series |
+| Discovery | `network/iface.ts` | Interface selection, scope lock (/22 cap), gateway (with `/proc/net/route` fallback), DNS, SSID |
+| | `network/sweep.ts` | One sweep: prime → listeners → neighbours → liveness → enrich → classify → presence |
+| | `network/neighbors.ts` | `/proc/net/arp`, `arp -an`, `arp -a` parsers + validity filter |
+| | `network/liveness.ts` | TCP-knock then ICMP fallback; RTT |
+| | `network/presence.ts` | Missed-sweep hysteresis, presence sessions |
+| | `network/registry.ts` | `ssid\|cidr\|gatewayIp` → stable `networkId`; gateway-MAC and DNS memory |
+| Identity | `identify/netbios.ts` | NBSTAT names + ARP priming |
+| | `identify/mdns.ts`, `ssdp.ts`, `rdns.ts` | mDNS (TXT), SSDP + UPnP description, reverse DNS via the LAN resolver only |
+| | `identify/vendor.ts` | Offline OUI lookup (`oui-data`), private-MAC detection |
+| | `identify/fingerprint.ts`, `labels.ts` | Evidence-scored device classifier, display labels |
+| Scanning | `scan/ports.ts` | Profiles, timing, well-known names, port-risk table |
+| | `scan/connect.ts` | TCP connect scan, bounded request/response `exchange` |
+| | `scan/probes.ts`, `banners.ts` | Read-only service probes and their parsers |
+| | `scan/tls.ts` | Certificate + legacy-TLS inspection |
+| | `scan/nmap.ts` | Detection, args, XML parsing (`-sV` on open ports only) |
+| | `scan/cveRules.ts` | Curated offline CVE rules, version matching, EOL PHP |
+| | `scan/findings.ts` | Findings, sorting, host score |
+| | `scan/scanner.ts` | Cancellable, host-parallel scan runs; persistence |
+| Threats | `threats/rules.ts` | Pure `evaluateSweep` / `evaluateScan` |
+| | `threats/engine.ts` | De-dup, cooldown, lifecycle, notification batching |
+| Storage | `store/store.ts`, `sqliteStore.ts` | `Store` interface + `node:sqlite` implementation with migrations |
+| | `store/legacyImport.ts` | One-time import of the pre-1.0 `vanta-state.json` |
+| Utils | `util/ip.ts`, `pool.ts`, `version.ts` | Subnet math, `mapLimit`, version compare |
 
-## Renderer pure functions (`src/renderer/src/`)
+## Renderer (`src/renderer/src/`)
 
 | Module | Responsibility |
-|--------|----------------|
-| `topology` | `buildTopology(devices, hostScans)` — radial layout, gateway centre, star edges, risk-based node states |
-| `health` | `computeHealthScore(scan, threats)` — 0–100 composite score (vuln + threat penalties) |
-| `forecast` | `buildForecast(events, now)` — 15-day rolling event-count baseline + moving-average predicted |
+|---|---|
+| `state.tsx` / `context.ts` | `VantaProvider` (subscriptions + initial fetch), `useVanta`, `call()` (never an unhandled rejection) |
+| `nav.tsx` | View routing, drawer targets, `investigate(event)` |
+| `topology.ts` | Rings around the gateway, WAN node, paths, risk states (pure) |
+| `health.ts` | Composite 0–100 security health score (pure) |
+| `forecast.ts` | 15-day actual series + trailing 7-day mean "predicted" line with confidence (pure) |
+| `format.ts` | Relative times, durations, axis maxima (pure) |
+| `views/*` | Dashboard, Threats, Alerts, Devices, Network, Vulnerabilities, Settings, Help, Drawers |
 
 ## Data flow
 
-1. `scheduler` fires a cheap **discovery** sweep every ~45s.
-2. Results are **diffed** against the `JsonFileStore` snapshot → `applyRules()` emits `ThreatEvent[]`.
-3. `store.snapshotHosts()` saves current as "previous" for the next sweep's delta.
-4. Events are **persisted** to `JsonFileStore` and **pushed** via `vanta:threats`; the Threats tab + Anomalies card update live.
-5. A **`vanta:stats`** push (3s cadence) carries this-host interface throughput for the Network tab stat cards.
-6. An **on-demand scan** (`doScan`) port-scans discovered hosts, enriches open ports with `nmap -sV` service/version (when nmap is installed, local-only — no online lookups), produces `EXPOSURE-*` findings from the port-risk table, pushes via `vanta:scan`.
+1. **Sweep** (default every 60 s, never overlapping) produces hosts and a network context.
+2. The **registry** resolves the network identity. A changed gateway MAC on a known network is
+   flagged, not silently re-baselined.
+3. **`evaluateSweep`** produces event candidates. The **engine** de-duplicates them by fingerprint,
+   persists them, and batches a notification.
+4. New devices can trigger a quick **scan**. Scans produce findings, and **`evaluateScan`** turns new
+   ports and findings into events.
+5. Every change is **pushed** to the renderer (`vanta:devices`, `:network`, `:status`, `:scan`,
+   `:threats`, `:stats`, `:settings`). Each push has exactly one listener, in `VantaProvider`.
 
-## Persistence
+## IPC surface
 
-`JsonFileStore` persists hosts, delta snapshots, threat events, and last-seen gateway IP to `{userData}/vanta-state.json`. State survives app restarts.
-
-**SQLite (`better-sqlite3`) is deferred** — the native addon cannot compile for Electron 42 / Node 24.15.0 due to a V8 external-pointer API change (upstream PR #1475 open). `SqliteStore` will replace `JsonFileStore` via the same `Store` interface when the fix lands.
-
-## IPC channels
-
-| Channel | Direction | Content |
-|---------|-----------|---------|
-| `vanta:devices` | main → renderer | `Device[]` push after each sweep |
-| `vanta:devices:list` | renderer → main | `Device[]` snapshot (invoke) |
-| `vanta:stats` | main → renderer | `NetStats` push (3s) |
-| `vanta:stats:current` | renderer → main | `NetStats` snapshot (invoke) |
-| `vanta:scan` | main → renderer | `ScanResult` push after scan |
-| `vanta:scan:run` | renderer → main | trigger on-demand scan (invoke) |
-| `vanta:scan:current` | renderer → main | `ScanResult` snapshot (invoke) |
-| `vanta:threats` | main → renderer | `ThreatsState` push on new events |
-| `vanta:threats:current` | renderer → main | `ThreatsState` snapshot (invoke) |
+| Bridge | Invoke channels | Push channel |
+|---|---|---|
+| `ping` | `vanta:ping` | — |
+| `app` | `vanta:app:info`, `vanta:app:quit` | — |
+| `network` | `vanta:network:current` | `vanta:network` |
+| `status` | `vanta:status:current` | `vanta:status` |
+| `devices` | `vanta:devices:list` / `:rescan` / `:update` / `:forget` / `:history` | `vanta:devices` |
+| `stats` | `vanta:stats:current` | `vanta:stats` |
+| `scan` | `vanta:scan:run` / `:cancel` / `:current` | `vanta:scan` |
+| `threats` | `vanta:threats:current` / `:acknowledge` / `:resolve` / `:acknowledgeAll` | `vanta:threats` |
+| `settings` | `vanta:settings:get` / `:update` | `vanta:settings` |
+| `report` | `vanta:report:export` | — |
+| `data` | `vanta:data:clear` | — |
+| `onNavigate` | — | `vanta:navigate` (notification click) |
 
 ## Security boundaries
 
-- Renderer never touches Node or the network; it only sees `window.vanta.*`.
-- The preload bridge is a CommonJS `.cjs` (required for `sandbox: true`).
-- The agent scans only the active interface's local `/24` subnet.
-- No elevation required; `nmap` prompts are opt-in only for deep scans.
-- No outbound network calls from any layer; no telemetry; all data stays local.
-- Renderer CSP: `default-src 'self'`, `connect-src 'none'`.
+- **Scope lock:** targets come only from the active *physical* interface's own subnet, capped at
+  the /22 around our address. VPN, tunnel and VM interfaces are never eligible. At scan time the
+  interface, IP and gateway MAC are re-verified, and every host is re-checked before it is touched.
+  A network change cancels a running scan.
+- **Unprivileged:** connect scans, UDP queries and the system `ping`. No raw sockets and no elevation.
+- **Local only:** no telemetry. Reverse DNS goes only to a LAN resolver. SSDP descriptions are
+  fetched only from the responding in-scope IP.
+- **Renderer:** `sandbox`, `contextIsolation`, no `nodeIntegration`, CSP `connect-src 'none'`,
+  and no inlined assets. Navigation, redirects, webviews and permission requests are all denied.
+  Only allowlisted documentation links open, and they open in the system browser.
+- **IPC:** a sender-origin check on every handler, and argument validation in the agent.
 
 ---
 

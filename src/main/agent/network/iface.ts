@@ -14,11 +14,18 @@ export interface IfaceInfo {
 
 type IfaceMap = NodeJS.Dict<os.NetworkInterfaceInfo[]>
 
-const VIRTUAL = /^(docker|br-|veth|virbr|vmnet|vboxnet|utun|tun|tap|zt|tailscale|wg|lo|llw|awdl|bridge|ham|cni|flannel)/i
+const VIRTUAL = /^(docker|br-|veth|virbr|vmnet|vboxnet|utun|tun|tap|ppp|ipsec|zt|tailscale|wg|lo(?:\d|:|$)|llw|awdl|bridge|ham|cni|flannel)/i
+/** Windows adapter names describe the driver rather than using a short prefix. */
+const VIRTUAL_ANYWHERE = /(wireguard|openvpn|tap-windows|wintun|nordlynx|tailscale|zerotier|vethernet|hyper-v|virtualbox|vmware|vpn)/i
+
+export const isVirtualInterface = (name: string): boolean => VIRTUAL.test(name) || VIRTUAL_ANYWHERE.test(name)
 
 /**
- * Pick the interface VANTA monitors: the non-internal IPv4 interface whose subnet contains
- * the default gateway; otherwise the first physical-looking non-internal IPv4. Pure.
+ * Pick the interface VANTA monitors: the physical, non-internal IPv4 interface whose subnet
+ * contains the default gateway; otherwise the first physical one. Tunnels, VPNs, container
+ * bridges and VM adapters are never eligible: with a full-tunnel VPN the default gateway sits
+ * inside the tunnel's subnet, and sweeping it would reach a remote network, not the LAN.
+ * Returns null when only virtual interfaces exist. Pure.
  */
 export function selectInterface(ifaces: IfaceMap, gatewayIp: string | null): IfaceInfo | null {
   const candidates: IfaceInfo[] = []
@@ -33,6 +40,7 @@ export function selectInterface(ifaces: IfaceMap, gatewayIp: string | null): Ifa
       } catch {
         continue
       }
+      if (isVirtualInterface(name)) continue
       candidates.push({ name, ip: a.address, netmask: a.netmask, mac: normalizeMac(a.mac ?? ''), cidr })
     }
   }
@@ -40,7 +48,7 @@ export function selectInterface(ifaces: IfaceMap, gatewayIp: string | null): Ifa
     const viaGateway = candidates.find((c) => inSubnet(gatewayIp, c.cidr))
     if (viaGateway) return viaGateway
   }
-  return candidates.find((c) => !VIRTUAL.test(c.name)) ?? candidates[0] ?? null
+  return candidates[0] ?? null
 }
 
 /** Parse nameserver lines from a resolv.conf. Pure. */
@@ -122,6 +130,12 @@ export async function getSsid(now = Date.now()): Promise<string | null> {
   }
   ssidCache = { at: now, ssid }
   return ssid
+}
+
+/** True while an up, non-internal IPv4 interface still holds `ip` with the same netmask. Pure. */
+export function interfaceStillActive(ifaces: IfaceMap, ip: string, netmask: string): boolean {
+  return Object.values(ifaces).some((list) =>
+    (list ?? []).some((a) => a.family === 'IPv4' && !a.internal && a.address === ip && a.netmask === netmask))
 }
 
 export function getInterfaces(): IfaceMap {

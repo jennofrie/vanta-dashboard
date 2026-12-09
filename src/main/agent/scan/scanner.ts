@@ -28,8 +28,12 @@ export interface ScanOptions {
   useNmap: boolean
   serviceProbes: boolean
   tlsChecks: boolean
-  /** Scope guard — every target is re-checked before any packet is sent. */
+  /** Scope guard: checked for every target at the start, and again just before each host is touched. */
   inScope(ip: string): boolean
+  /** Persist only hosts that still exist when the scan ends (a host may be forgotten mid-scan). */
+  keep?(mac: string): boolean
+  /** False when the data the scan started from was wiped mid-scan: nothing is persisted then. */
+  isCurrent?(): boolean
 }
 
 export interface HostOutcome {
@@ -187,12 +191,19 @@ export class Scanner {
     this.progress = { done: 0, total: inScope.length, current: null }
     const scanned: HostOutcome[] = []
     let failures = 0
+    let scopeLost = false
 
     try {
       this.emit(this.state())
       const nmap = opts.useNmap ? await this.refreshNmap() : { available: false, version: null }
       await mapLimit(inScope, HOST_CONCURRENCY, async (t) => {
         if (abort.signal.aborted) return
+        if (!opts.inScope(t.ip)) {
+          // The network changed under us: stop rather than touch an address that is no longer ours.
+          scopeLost = true
+          abort.abort()
+          return
+        }
         this.progress = { ...this.progress!, current: t.ip }
         this.emit(this.state())
         try {
@@ -206,9 +217,14 @@ export class Scanner {
       }, abort.signal)
 
       const cancelled = abort.signal.aborted
-      const report = this.persist(scanned, cancelled, started)
+      if (opts.isCurrent && !opts.isCurrent()) {
+        this.lastError = 'Scan discarded: data was cleared while it ran'
+        return { cancelled: true, scanned: [], newFindings: [], newPorts: [], firstScanMacs: new Set(), resolvedKeys: [] }
+      }
+      const kept = opts.keep ? scanned.filter((o) => opts.keep!(o.scan.mac)) : scanned
+      const report = this.persist(kept, cancelled, started)
       if (failures > 0) this.lastError = `${failures} host${failures === 1 ? '' : 's'} could not be scanned`
-      if (cancelled) this.lastError = 'Scan cancelled'
+      if (cancelled) this.lastError = scopeLost ? 'Network changed — scan stopped' : 'Scan cancelled'
       return report
     } catch (e) {
       this.lastError = e instanceof Error ? e.message : String(e)

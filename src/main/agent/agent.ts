@@ -17,6 +17,7 @@ import { ThreatEngine, notifiable, summarizeForNotification } from './threats/en
 import { displayName, evaluateScan, evaluateSweep } from './threats/rules'
 import { hostToDevice, sortDevices } from './projection'
 import { inSubnet } from './util/ip'
+import { interfaceStillActive } from './network/iface'
 import type { SsdpDescription } from './identify/ssdp'
 
 export type Channel = 'devices' | 'stats' | 'scan' | 'threats' | 'settings' | 'network' | 'status' | 'navigate'
@@ -37,6 +38,15 @@ export interface AgentDeps {
 }
 
 const DAY = 86_400_000
+
+/**
+ * `GATEWAY_MAC_CHANGE|<networkId>|<mac>` → networkId. The id can itself contain '|' (a signature
+ * `ssid|cidr|gw` when the gateway MAC was unknown on first sight), and MACs never do. Pure.
+ */
+export function gatewayMacEventNetwork(fingerprint: string): string {
+  const body = fingerprint.slice(fingerprint.indexOf('|') + 1)
+  return body.slice(0, body.lastIndexOf('|'))
+}
 /** What the Network view's "Anomalies" trend counts: Critical/High events that are not informational. */
 const isAnomaly = (e: ThreatEvent) => (e.sev === 'Critical' || e.sev === 'High') && e.rule !== 'BASELINE' && e.rule !== 'NETWORK_CHANGE' && e.rule !== 'IP_CHANGED'
 const STATS_MS = 3_000
@@ -53,6 +63,10 @@ export class Agent {
   private readonly ssdpCache = new Map<string, { at: number; desc: SsdpDescription | null }>()
   private readonly openSessions = new Set<string>()
   private readonly scanQueue = new Set<string>()
+  /** Bumped by clearData(): work started before a wipe must not write its results back. */
+  private dataEpoch = 0
+  /** Bumped by clearData() and forgetDevice(): an in-flight sweep must not resurrect hosts. */
+  private hostEpoch = 0
   private status: AgentStatus = {
     monitoring: false, sweeping: false, lastSweepAt: null, lastSweepMs: null, nextSweepAt: null,
     nmapAvailable: false, nmapVersion: null, lastError: null
@@ -131,6 +145,7 @@ export class Agent {
     const started = this.d.now()
     this.status.sweeping = true
     this.pushStatus()
+    const epoch = this.hostEpoch
     try {
       const prevHosts = this.store.listHosts()
       const openPorts = new Map(this.store.listHostScans().map((s) => [s.mac, s.openPorts.map((p) => p.port)]))
@@ -141,14 +156,22 @@ export class Agent {
         },
         this.d.sweep
       )
-      if (this.stopped) return
+      // Data cleared or a device forgotten while we were sweeping: these results predate that.
+      if (this.stopped || epoch !== this.hostEpoch) return
       if (!out) {
         this.status.lastError = 'No active network interface — connect to a network to start monitoring.'
+        if (this.scanner.running) this.scanner.cancel()
         this.ctx = null
         this.d.host.broadcast('network', this.networkInfo())
         return
       }
       const now = this.d.now()
+      const prevCtx = this.ctx
+      if (prevCtx && this.scanner.running && (prevCtx.networkId !== out.context.networkId || prevCtx.cidr !== out.context.cidr ||
+        prevCtx.iface.ip !== out.context.iface.ip)) {
+        this.d.log.warn('network changed during a scan — cancelling it')
+        this.scanner.cancel()
+      }
       this.ctx = out.context
       const known = this.registry.networks[out.context.networkId] ?? null
       const lastNetworkId = this.registry.current
@@ -210,9 +233,37 @@ export class Agent {
 
   // ------------------------------------------------------------------ scan
 
+  /**
+   * Scope lock at scan time: the cached sweep context may be stale (the machine can change networks
+   * between sweeps). Confirm the interface still holds our address/netmask and the gateway still
+   * answers with the MAC we recorded, otherwise re-sweep instead of scanning someone else's LAN.
+   */
+  private async scopeStillValid(ctx: SweepContext): Promise<boolean> {
+    if (!interfaceStillActive(this.d.sweep.getInterfaces(), ctx.iface.ip, ctx.iface.netmask)) return false
+    const gw = await this.d.sweep.getGatewayIp()
+    if (gw !== ctx.gatewayIp) return false
+    if (!gw || !ctx.gatewayMac) return true
+    const macOf = async () => (await this.d.sweep.readNeighbors()).find((n) => n.ip === gw)?.mac ?? null
+    let mac = await macOf()
+    if (!mac) {
+      await this.d.sweep.tcpPing(gw).catch(() => null) // repopulates the ARP entry
+      mac = await macOf()
+    }
+    return !mac || mac === ctx.gatewayMac
+  }
+
   async scan(req: ScanRequest = {}): Promise<void> {
     const ctx = this.ctx
-    if (!ctx || this.stopped) return
+    if (!ctx || this.stopped || this.scanner.running) return
+    if (!(await this.scopeStillValid(ctx))) {
+      this.d.log.warn('scan refused: the network changed since the last sweep')
+      this.status.lastError = 'Network changed — re-discovering before scanning.'
+      this.ctx = null
+      this.pushStatus()
+      this.sweepLoop.trigger()
+      return
+    }
+    const dataEpoch = this.dataEpoch
     const profile = req.profile && SCAN_PROFILES.includes(req.profile) ? req.profile : this.settings.scanProfile
     const wanted = Array.isArray(req.macs) ? new Set(req.macs.filter((m) => typeof m === 'string')) : null
     const targets: ScanTarget[] = this.store
@@ -224,9 +275,16 @@ export class Agent {
       useNmap: this.settings.useNmap,
       serviceProbes: this.settings.serviceProbes,
       tlsChecks: this.settings.tlsChecks,
-      inScope: (ip) => inSubnet(ip, ctx.cidr) && ip !== '0.0.0.0'
+      inScope: (ip) => inSubnet(ip, ctx.cidr) && ip !== '0.0.0.0' && this.ctx?.networkId === ctx.networkId &&
+        interfaceStillActive(this.d.sweep.getInterfaces(), ctx.iface.ip, ctx.iface.netmask),
+      keep: (mac) => dataEpoch === this.dataEpoch && this.store.getHost(mac) !== null,
+      isCurrent: () => dataEpoch === this.dataEpoch && !this.stopped
     })
     if (!report) return // already running
+    if (dataEpoch !== this.dataEpoch) {
+      this.pushAll()
+      return
+    }
     this.status.nmapAvailable = this.scanner.state().nmapAvailable
     const inserted = this.engine.apply(evaluateScan(report, this.store.listHosts()))
     this.notify(inserted)
@@ -344,6 +402,8 @@ export class Agent {
     if (typeof mac !== 'string') return
     const h = this.store.getHost(mac)
     if (!h || h.isSelf) return
+    this.hostEpoch++
+    this.scanQueue.delete(mac)
     this.engine.resolveForHost(mac)
     this.store.deleteHost(mac)
     this.openSessions.delete(mac)
@@ -376,7 +436,7 @@ export class Agent {
         if (h && !h.trusted) trust.push({ ...h, trusted: true })
       }
       if (e.rule === 'GATEWAY_MAC_CHANGE' && e.hostMac && !e.fingerprint.includes('|multi|')) {
-        const networkId = e.fingerprint.split('|')[1]!
+        const networkId = gatewayMacEventNetwork(e.fingerprint)
         this.registry = acceptGatewayMac(this.registry, networkId, e.hostMac)
         this.store.setKv(KV.registry, this.registry)
       }
@@ -390,6 +450,8 @@ export class Agent {
   }
 
   clearData(): void {
+    this.dataEpoch++
+    this.hostEpoch++
     this.scanner.cancel()
     this.store.clearData()
     this.registry = EMPTY_REGISTRY()

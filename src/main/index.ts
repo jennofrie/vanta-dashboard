@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import { app, BrowserWindow, session, shell } from 'electron'
 import { startRuntime } from './agent/ipc'
 import { createFileLogger } from './logger'
+import { isAllowedExternalUrl, isDevServerUrl } from './agent/security'
 
 const devUrl = process.env.ELECTRON_RENDERER_URL
 
@@ -49,13 +50,14 @@ if (!app.requestSingleInstanceLock()) {
 
     // Never navigate away from the bundled UI; open nothing in-app.
     win.webContents.on('will-navigate', (e, url) => {
-      if (devUrl && url.startsWith(devUrl)) return
+      if (isDevServerUrl(url, devUrl)) return
       e.preventDefault()
     })
     win.webContents.on('will-redirect', (e) => e.preventDefault())
     win.webContents.setWindowOpenHandler(({ url }) => {
-      // Only well-known documentation links (NVD, vendor advisories) may open — in the system browser.
-      if (/^https:\/\//.test(url)) void shell.openExternal(url)
+      // Only known documentation links (NVD, vendor advisories) may open — in the system browser.
+      if (isAllowedExternalUrl(url)) void shell.openExternal(url)
+      else log.warn('blocked window.open', url)
       return { action: 'deny' }
     })
     win.webContents.on('render-process-gone', (_e, d) => log.error('renderer gone', d))

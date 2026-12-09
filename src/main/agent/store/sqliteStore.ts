@@ -331,7 +331,8 @@ export class SqliteStore implements Store {
   // ------------------------------------------------------------ lifecycle
   prune(before: number): void {
     this.tx(() => {
-      this.db.prepare('DELETE FROM events WHERE ts < ? AND status != ?').run(before, 'open')
+      // Acknowledged events are still live (they de-duplicate repeats); only resolved ones age out.
+      this.db.prepare('DELETE FROM events WHERE ts < ? AND status = ?').run(before, 'resolved')
       this.db.prepare('DELETE FROM presence WHERE end IS NOT NULL AND end < ?').run(before)
       this.db.prepare('DELETE FROM findings WHERE resolved_at IS NOT NULL AND resolved_at < ?').run(before)
       this.db.prepare('DELETE FROM scans WHERE ts < ?').run(before)

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type os from 'node:os'
-import { parseResolvConf, selectInterface, parseProcNetRoute } from './iface'
+import { parseResolvConf, selectInterface, parseProcNetRoute, interfaceStillActive } from './iface'
 
 const v4 = (address: string, netmask = '255.255.255.0', mac = 'a4:b1:c2:d3:e4:f5', internal = false): os.NetworkInterfaceInfo => ({
   address, netmask, family: 'IPv4', mac, internal, cidr: null
@@ -15,10 +15,20 @@ describe('selectInterface', () => {
   }
   it('picks the interface that routes to the gateway', () => {
     expect(selectInterface(ifaces, '192.168.1.1')).toMatchObject({ name: 'en0', cidr: '192.168.1.0/24', mac: 'A4:B1:C2:D3:E4:F5' })
-    expect(selectInterface(ifaces, '10.8.0.1')!.name).toBe('utun3')
+    // full-tunnel VPN: the default gateway is inside the tunnel, but the LAN is still en0
+    expect(selectInterface(ifaces, '10.8.0.1')!.name).toBe('en0')
   })
   it('falls back to a physical-looking interface without a gateway', () => {
     expect(selectInterface(ifaces, null)!.name).toBe('en0')
+  })
+  it('never selects tunnels, VPN or VM adapters (including Windows adapter names)', () => {
+    const win = {
+      'WireGuard Tunnel': [v4('10.66.0.2')], 'vEthernet (WSL)': [v4('172.20.0.1', '255.255.240.0')],
+      'OpenVPN TAP-Windows6': [v4('10.8.0.6')], 'Wi-Fi': [v4('192.168.0.14')]
+    }
+    expect(selectInterface(win, '10.66.0.1')!.name).toBe('Wi-Fi')
+    expect(selectInterface({ wg0: [v4('10.66.0.2')], docker0: [v4('172.17.0.1', '255.255.0.0')] }, '10.66.0.1')).toBeNull()
+    expect(selectInterface({ 'Local Area Connection': [v4('192.168.2.7')], lo0: [v4('127.0.0.2')] }, '192.168.2.1')!.name).toBe('Local Area Connection')
   })
   it('ignores link-local and internal addresses', () => {
     expect(selectInterface({ lo: ifaces.lo, en5: [v4('169.254.10.2', '255.255.0.0')] }, null)).toBeNull()
@@ -48,5 +58,16 @@ describe('parseProcNetRoute', () => {
   it('returns null when there is no default route', () => {
     expect(parseProcNetRoute(header + '\n')).toBeNull()
     expect(parseProcNetRoute('')).toBeNull()
+  })
+})
+
+describe('interfaceStillActive', () => {
+  it('requires the same address and netmask on a non-internal IPv4 interface', () => {
+    const ifaces = { en0: [v4('192.168.1.23')], lo: [v4('127.0.0.1', '255.0.0.0', '00:00:00:00:00:00', true)] }
+    expect(interfaceStillActive(ifaces, '192.168.1.23', '255.255.255.0')).toBe(true)
+    expect(interfaceStillActive(ifaces, '192.168.1.23', '255.255.0.0')).toBe(false)
+    expect(interfaceStillActive(ifaces, '10.0.0.5', '255.255.255.0')).toBe(false)
+    expect(interfaceStillActive(ifaces, '127.0.0.1', '255.0.0.0')).toBe(false)
+    expect(interfaceStillActive({}, '192.168.1.23', '255.255.255.0')).toBe(false)
   })
 })

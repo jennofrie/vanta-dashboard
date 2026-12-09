@@ -6,6 +6,99 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.0.0] — 2026-12-09
+
+A production rebuild of the agent and a full wiring of the UI. The design is unchanged;
+every value on screen now comes from the user's own network.
+
+### Added
+- **Discovery & identity:** active, unprivileged sweeps of the active interface's subnet
+  (capped at 1,024 addresses).
+  - NetBIOS ARP priming and names; mDNS with TXT records; SSDP plus UPnP descriptions
+    (same-IP only); reverse DNS through a LAN resolver only.
+  - Offline OUI vendors with private-MAC detection.
+  - Evidence-scored classifier (14 device classes) with the evidence shown per device.
+  - TCP-knock then ICMP liveness with RTT; presence hysteresis, sessions and 24 h uptime.
+- **Network identity registry:** networks are keyed by `ssid|cidr|gateway`. Switching
+  networks re-baselines cleanly, while a changed gateway MAC on a known network raises
+  **GATEWAY_MAC_CHANGE** (ARP-spoof suspicion). Devices from other networks are hidden.
+- **Scanning:**
+  - Quick / Standard / Extended profiles (34 / 125 / 1,113 ports); 4 hosts in parallel;
+    cancellable, with interrupted hosts never persisted.
+  - Read-only service probes: SSH, FTP, SMTP/POP/IMAP, HTTP(S), RTSP, MySQL, Redis,
+    Memcached, MQTT, Docker API, Elasticsearch.
+  - Unauthenticated-access checks.
+  - TLS: expired, expiring soon, self-signed, and legacy TLS 1.0/1.1 accepted.
+  - `nmap -sV` XML on open ports only.
+  - Curated offline CVE rules with CVSS and a distro-backport caveat.
+  - EOL PHP detection; per-host security score.
+- **Threat engine:**
+  - Rules: baseline, network change, new device, stationary device offline, IP change,
+    gateway IP/MAC change, DNS change, new open port, new finding, host findings.
+  - De-duplication by fingerprint, with a 30-minute cooldown after resolution.
+  - open → acknowledged → resolved lifecycle. Acknowledging a new device trusts it.
+  - Batched native notifications above a configurable severity.
+- **UI, zero mock data:**
+  - Settings and Help views; device drawer (rename, trust, notes, presence, ports, findings,
+    forget, scan) and finding drawer.
+  - Ctrl/⌘K search across devices, findings and alerts; real sidebar badges.
+  - Network Live / Path / Heatmap modes; activity radar; scan progress and cancel.
+  - Severity trend versus the last scan; HTML/CSV/JSON report export.
+- **Storage:** `node:sqlite` (WAL) with migrations, replacing the JSON store. Any
+  `vanta-state.json` is imported once.
+- **Packaging:** app icon rendered from the in-app brand mark; macOS dmg/zip (hardened
+  runtime), Windows NSIS, Linux AppImage + deb. Renderer-only packages are bundled, so
+  the asar is 7.8 MB.
+- **Quality:**
+  - 191 unit/integration tests (agent + renderer), plus an Electron E2E suite
+    (`npm run e2e`) that runs with the agent offline.
+  - GitHub Actions CI runs typecheck, lint, unit and E2E; version tags build installers.
+
+### Changed
+- Electron 45 (Node 24), React 19, TypeScript 6, Vitest 4.
+- "AI Threat Forecast" is a 15-day series with a trailing 7-day-mean projection and a
+  coverage-based confidence. Its y-axis scales to the data.
+- Expired TLS certificates are rated Medium (hygiene, not a direct exploit).
+
+### Fixed
+Found by an independent review before release; each has a regression test that fails
+on the previous code.
+- **Scope lock:** a scan could use the previous network's subnet if the machine changed
+  networks between sweeps. Scans now re-verify the interface, IP, gateway and gateway MAC;
+  each host is re-checked; and a network change cancels a running scan.
+- **Scope lock:** with a full-tunnel VPN, the tunnel's subnet (a remote network) could be
+  selected. VPN, tunnel, container and VM interfaces are no longer eligible, including
+  Windows adapter names. Windows' "Local Area Connection" is no longer mistaken for
+  loopback.
+- "Clear data" or "Forget" during a sweep no longer restores the cleared hosts and their
+  notes. During a scan, it no longer leaves orphaned findings and alerts.
+- A UPnP device trickling its description could stall discovery indefinitely; the fetch
+  now has an overall deadline.
+- Acknowledging a gateway MAC change now accepts the new MAC even when the network was
+  first seen without a known gateway MAC.
+- Retention pruning no longer deletes *acknowledged* alerts, which caused persistent
+  conditions to alert again.
+- Reverse DNS no longer falls back to a private resolver outside the LAN, such as a VPN's DNS.
+- NetBIOS discovery can no longer hang if its UDP socket fails to bind.
+- Gateway detection on Linux systems without the `ip` binary (reads `/proc/net/route`).
+- The CSP blocked inlined font subsets; assets are no longer inlined.
+- Anomalies sparkline now counts only Critical/High, non-informational events, matching
+  its label.
+
+### Security
+- Every IPC handler checks the sender frame origin. The agent validates and sanitises
+  all arguments.
+- Single-instance lock. Navigation, redirects, webviews and permission requests are denied.
+  Only allowlisted documentation links open, and they open in the system browser.
+- The MQTT probe ends its session with a clean DISCONNECT.
+- HTML-escaped reports; CSV formula-injection guard.
+- Rotating local log; uncaught errors are logged, never swallowed.
+
+### Removed
+- `better-sqlite3`, the JSON store, the v0 agent modules and every renderer mock dataset.
+
+## [0.1.0] — pre-release phases
+
 ### Added — Phase 6: Dashboard wiring + packaging (complete)
 - **Dashboard** fully live: composite health score (0–100 from vuln penalties + active
   threats) drives the animated gauge; **Threat Trend** chart backed by a 15-day rolling

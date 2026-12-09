@@ -69,7 +69,7 @@ function HealthGauge({ value = 0, size = 260, label = "security health score" }:
   );
 }
 
-// ---------- AI Threat Forecast (dual-line + tooltip) ----------
+// ---------- Threat Trend (actual + predicted, with tooltip) ----------
 function ThreatForecast({ data }: { data: ForecastPoint[] }) {
   const [hover, setHover] = useState<number | null>(null);
   const W = 720, H = 230;

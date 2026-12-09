@@ -95,10 +95,10 @@ describe('SqliteStore scans, samples, kv, prune, clear', () => {
     expect(store.getKv<string[]>('dns')).toEqual(['192.168.1.1'])
     expect(store.getKv('missing')).toBeNull()
   })
-  it('prunes old history but keeps open events', () => {
-    store.insertEvents([makeEvent('old-open', { ts: 1 }), makeEvent('old-acked', { ts: 1, status: 'acknowledged' })])
+  it('prunes resolved history but keeps open and acknowledged (still live) events', () => {
+    store.insertEvents([makeEvent('old-open', { ts: 1 }), makeEvent('old-acked', { ts: 1, status: 'acknowledged' }), makeEvent('old-done', { ts: 1, status: 'resolved' })])
     store.prune(10)
-    expect(store.listEvents(10).map((e) => e.id)).toEqual(['old-open'])
+    expect(store.listEvents(10).map((e) => e.id).sort()).toEqual(['old-acked', 'old-open'])
   })
   it('clearData wipes everything except settings', () => {
     store.setKv('settings', { a: 1 })

@@ -1,13 +1,14 @@
 import { promises as dnsp } from 'node:dns'
-import { inSubnet, isPrivateIPv4 } from '../util/ip'
+import { inSubnet } from '../util/ip'
 
 /**
  * Reverse DNS is only queried when the resolver is on the LAN (e.g. the router's dnsmasq,
  * which knows DHCP hostnames). Sending PTR lookups for private addresses to a public resolver
- * would leak the LAN inventory, so that case is skipped entirely.
+ * would leak the LAN inventory, so that case is skipped entirely. The same holds for a *private*
+ * resolver outside the LAN (a corporate VPN's DNS is a third party): only in-subnet resolvers qualify.
  */
 export function pickLanResolver(dnsServers: string[], cidr: string): string | null {
-  return dnsServers.find((s) => inSubnet(s, cidr)) ?? dnsServers.find((s) => isPrivateIPv4(s) && !s.startsWith('127.')) ?? null
+  return dnsServers.find((s) => inSubnet(s, cidr)) ?? null
 }
 
 /** Clean a PTR name for display: drop trailing dot and common local suffixes. Pure. */

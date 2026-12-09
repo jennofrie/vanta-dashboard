@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { isSafeDescriptionUrl, parseDeviceDescription, parseSsdpMessage } from './ssdp'
+import { fetchDescription, isSafeDescriptionUrl, parseDeviceDescription, parseSsdpMessage } from './ssdp'
 
 describe('SSDP parsing', () => {
   it('parses an M-SEARCH response', () => {
@@ -50,5 +50,24 @@ describe('isSafeDescriptionUrl (no SSRF / egress)', () => {
     expect(isSafeDescriptionUrl('https://192.168.1.40/', '192.168.1.40', '192.168.1.0/24')).toBe(false)
     expect(isSafeDescriptionUrl('file:///etc/passwd', '192.168.1.40', '192.168.1.0/24')).toBe(false)
     expect(isSafeDescriptionUrl('not a url', '192.168.1.40', '192.168.1.0/24')).toBe(false)
+  })
+})
+
+describe('fetchDescription deadline', () => {
+  it('gives up on a device that trickles its description forever', async () => {
+    const http = await import('node:http')
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/xml' })
+      const t = setInterval(() => res.write('<'), 100) // never idle long enough for the socket timeout
+      res.on('close', () => clearInterval(t))
+    })
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+    const { port } = server.address() as { port: number }
+    const t0 = Date.now()
+    const out = await fetchDescription(`http://127.0.0.1:${port}/desc.xml`, 600)
+    expect(out).toBeNull()
+    expect(Date.now() - t0).toBeLessThan(2000)
+    server.closeAllConnections()
+    await new Promise((r) => server.close(r))
   })
 })

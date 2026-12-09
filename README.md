@@ -6,7 +6,7 @@
 
 **Turn your own network into a live security operations center — right from your desktop.**
 
-[![Status](https://img.shields.io/badge/status-Phase%206%20complete%20·%20installable-2ea043?style=for-the-badge)](./CHANGELOG.md)
+[![Status](https://img.shields.io/badge/release-v1.0.0-2ea043?style=for-the-badge)](./CHANGELOG.md)
 [![Electron](https://img.shields.io/badge/Electron-2B2E3A?style=for-the-badge&logo=electron&logoColor=9FEAF9)](https://www.electronjs.org/)
 [![React](https://img.shields.io/badge/React-20232A?style=for-the-badge&logo=react&logoColor=61DAFB)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
@@ -20,7 +20,7 @@
 
 <img src="docs/assets/preview-dashboard.png" alt="VANTA security operations dashboard" width="860"/>
 
-<sub><i>Design preview — the interface VANTA is being built to, at 99% fidelity.</i></sub>
+<sub><i>Design reference. The shipped app renders this exact design from live LAN data, with no mock values.</i></sub>
 
 </div>
 
@@ -40,11 +40,12 @@ Everything runs **locally** — a privileged on-device agent does the network wo
 
 | | Capability | What it does |
 |---|---|---|
-| 🖥️ | **Dashboard** | Composite security-health gauge, live host metrics, top-risk systems, and a threat-trend forecast |
-| 📡 | **Devices** | Auto-discovers every device on your LAN (ARP + mDNS), classified by type and vendor |
-| 🌐 | **Network** | Live topology — your gateway at the core, hosts radiating out, compromised nodes pulsing red |
-| 🐞 | **Vulnerabilities** | Per-host CVEs with CVSS scores, severity, and patch guidance (deep scan via `nmap` when available) |
-| 🚨 | **Threats** | A real-time, classified event feed: new devices, risky ports, CVEs, gateway/DNS changes, anomalies |
+| 🖥️ | **Dashboard** | Security-health gauge, live interface throughput, at-risk systems, a 15-day threat trend with a 7-day-mean forecast, and an activity radar |
+| 📡 | **Devices** | Active, unprivileged discovery (ARP priming, NetBIOS, mDNS/TXT, SSDP/UPnP, LAN reverse DNS, offline OUI). Each device gets an evidence-scored type, presence history and 24 h uptime, plus trust/rename/notes |
+| 🌐 | **Network** | Live topology rings around the gateway with a WAN uplink, path view and a risk heatmap |
+| 🐞 | **Vulnerabilities** | Parallel, cancellable scans in three profiles. Read-only service probes, unauthenticated-access checks (Redis, Docker API, Elasticsearch, MQTT, FTP), TLS checks, optional `nmap -sV`, and curated offline CVE rules with CVSS |
+| 🚨 | **Threats & Alerts** | A de-duplicated event feed with an open → acknowledged → resolved lifecycle. Covers new devices, gateway MAC changes (ARP-spoof suspicion), DNS hijack, new open ports and new findings, with native notifications |
+| ⚙️ | **Settings & reports** | Sweep cadence, discovery sources, scan profile and auto-scan, notification threshold, retention. HTML/CSV/JSON report export |
 
 ---
 
@@ -71,22 +72,24 @@ A two-process Electron app: a **sandboxed React renderer** (pure UI) talks throu
 ```mermaid
 flowchart TB
     subgraph R["🖥️  Renderer — React UI (sandboxed)"]
-        UI["VANTA Dashboard<br/>6 views"]
+        UI["VantaProvider → 8 views + drawers"]
     end
     subgraph P["🔌  Preload — typed contextBridge"]
         API["window.vanta.*"]
     end
-    subgraph M["⚙️  Main Process — Privileged Agent"]
-        SCH["scheduler"] --> DIS["discovery"]
-        DIS --> VEN["vendor (MAC→OUI)"]
-        DIS --> PS["portscan"] --> VUL["vulns (CVE map)"]
-        DIS --> TOP["topology"]
-        DIS --> THR["threats<br/>rule engine"]
-        THR --> ST[("JSON store")]
+    subgraph M["⚙️  Main Process — Agent"]
+        LOOP["loops"] --> SW["network/sweep<br/>(discovery + identity)"]
+        SW --> REG["network registry"]
+        SW --> RULES["threats/rules"]
+        SC["scan/scanner<br/>(probes · TLS · nmap · CVE)"] --> RULES
+        RULES --> ENG["threats/engine<br/>(de-dup · lifecycle)"]
+        ENG --> ST[("SQLite<br/>node:sqlite")]
+        SW --> ST
+        SC --> ST
     end
 
-    UI <-->|IPC| API
-    API <-->|IPC| THR
+    UI <-->|invoke / push| API
+    API <-->|IPC, sender-checked| LOOP
 ```
 
 ---
@@ -95,14 +98,14 @@ flowchart TB
 
 - **Desktop shell:** Electron · `electron-vite` · `electron-builder`
 - **UI:** React 19 · TypeScript · Vite
-- **Agent:** TypeScript/Node — `systeminformation`, ARP/mDNS discovery, JSON-backed persistent store, optional `nmap`
-- **Quality:** Vitest + React Testing Library, ESLint, strict TypeScript
+- **Agent:** TypeScript on Node 24. Uses `node:sqlite` (no native addons), `systeminformation`, `bonjour-service`, `oui-data`, and optional `nmap`
+- **Quality:** strict TypeScript, ESLint, Vitest unit/integration tests (agent + renderer), a Playwright Electron E2E suite, and GitHub Actions CI
 
 ---
 
 ## 🚀 Getting started
 
-> Requires **Node.js 20+** and **npm**. Optional: install **`nmap`** for deep service/version + CVE scanning (the app works without it at reduced depth).
+> Requires **Node.js 22.13+** (24 recommended) and **npm**. Optional: install **`nmap`** for deeper service/version detection. Built-in probes already identify the common services, so the app is fully functional without it.
 
 ```bash
 git clone https://github.com/jennofrie/vanta-dashboard.git
@@ -110,8 +113,9 @@ cd vanta-dashboard
 npm install      # install dependencies
 npm run dev      # launch the app (HMR)
 npm run build    # type-check and build
-npm test         # run the test suite
-npm run package  # build a distributable installer (once Electron is wired)
+npm test         # unit + integration tests
+npm run e2e      # end-to-end: boots the built app (agent offline) via Playwright
+npm run package  # installers: .dmg/.zip (macOS), NSIS .exe (Windows), AppImage/.deb (Linux)
 ```
 
 ---
@@ -125,15 +129,18 @@ npm run package  # build a distributable installer (once Electron is wired)
 - [x] **Phase 3** — Network **Topology** from real hosts
 - [x] **Phase 4** — **Vulnerabilities** (port scan + exposure findings)
 - [x] **Phase 5** — **Threats** rule engine (live feed + persistent store)
-- [x] **Phase 6** — Dashboard wiring + cross-platform installers ✅
+- [x] **Phase 6** — Dashboard wiring + cross-platform installers
+- [x] **v1.0.0** — production rebuild: active discovery and identity, service/TLS/CVE scanning, threat lifecycle and ARP-spoof detection, SQLite, zero mock data, hardening, CI + E2E
 
-See [CHANGELOG.md](./CHANGELOG.md) for current status and the [design spec](./docs/superpowers/specs/) for full detail.
+What's next lives in [docs/ROADMAP.md](./docs/ROADMAP.md). The first item is an optional
+elevated Rust sidecar for raw ARP. Requirements are in [docs/PRD.md](./docs/PRD.md), and the
+release notes in [CHANGELOG.md](./CHANGELOG.md).
 
 ---
 
 ## 🔒 Security & responsible use
 
-VANTA scans **only the local subnet of your active interface** and never reaches beyond it. Use it only on networks you own or are explicitly authorized to monitor. It performs **detection and classification only** — no exploitation, no telemetry, no cloud. Full policy in [SECURITY.md](./SECURITY.md).
+VANTA scans **only the local subnet of your active interface** (capped at the 1,024 addresses around you) and never reaches beyond it. Use it only on networks you own or are explicitly authorized to monitor. It performs **detection and classification only** — no exploitation, no telemetry, no cloud. Full policy in [SECURITY.md](./SECURITY.md).
 
 ---
 

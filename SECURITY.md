@@ -10,15 +10,31 @@ right to scan the target network.
 ## Built-in safeguards
 
 - **Scope lock:** VANTA derives the subnet from the active interface's own IP and
-  netmask and scans **only that local subnet**. It does not scan internet hosts or any
-  network beyond the local LAN.
+  netmask and scans **only that local subnet**, capped at the 1,024 addresses around
+  its own IP. Every scan target is re-checked against the subnet before any connection.
+  It does not scan internet hosts or any network beyond the local LAN.
+- **No VPN or tunnel subnets:** VPN, tunnel, container and VM interfaces are never
+  monitored. On a full-tunnel VPN VANTA still watches the physical LAN, not the remote
+  network.
+- **Scope re-checked at scan time:** before a scan, and before each host, VANTA confirms
+  that the interface, address and gateway MAC are still those of the network it
+  discovered. If you changed networks it re-discovers instead of scanning.
+- **LAN-only lookups:** reverse DNS is sent only to a resolver inside your network, and
+  UPnP descriptions are fetched only from the device that advertised them.
+- **Read-only probes:** service checks read banners or send harmless protocol
+  greetings (for example Redis `PING` or an MQTT CONNECT followed by DISCONNECT). They
+  never write data, guess passwords or exploit anything.
 - **Least privilege:** the app runs unprivileged by default. Elevated privileges are
   requested only when you explicitly opt into deep scans that require them.
 - **No exfiltration:** VANTA makes no telemetry or cloud calls. All discovery, scan,
   and event data stays in the local store on your machine.
-- **Renderer isolation:** the UI runs sandboxed (`contextIsolation: true`,
-  `nodeIntegration: false`) and can reach the agent only through a minimal typed
-  bridge.
+- **Renderer isolation:** the UI runs sandboxed (`sandbox`, `contextIsolation: true`,
+  `nodeIntegration: false`, CSP `connect-src 'none'`). It can reach the agent only
+  through a minimal typed bridge. Every IPC call is checked for its sender origin and
+  validated in the agent.
+- **Window lockdown:** single instance. Navigation, redirects, webviews and permission
+  requests are denied. Only allowlisted documentation links (NVD, vendor
+  advisories) open, and they open in the system browser.
 
 ## Scope of detection
 
@@ -33,7 +49,10 @@ and affected versions. We aim to acknowledge reports promptly and coordinate a f
 
 ## Supported versions
 
-The project is pre-release; only the latest `main` is supported during development.
+| Version | Supported |
+|---|---|
+| 1.0.x | ✅ |
+| < 1.0 | ❌ |
 
 ---
 

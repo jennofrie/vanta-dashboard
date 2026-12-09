@@ -17,21 +17,36 @@ npm install      # dependencies
 npm run dev      # run app with HMR
 npm run build    # type-check + build
 npm run lint     # eslint
-npm test         # unit/integration tests
+npm test         # unit/integration tests (vitest projects: agent, renderer)
+npm run e2e      # build + Electron E2E (needs a display; CI uses xvfb-run)
 npm run package  # build distributable (electron-builder)
 ```
 
 ## Architecture (read before editing)
 
-Two-process Electron app. Full detail in [ARCHITECTURE.md](./ARCHITECTURE.md) and the
+Two-process Electron app. Full detail in [ARCHITECTURE.md](./ARCHITECTURE.md), the v1.0
+technical spec in `docs/specs/`, requirements in `docs/PRD.md`, and the locked visual
 design spec under `docs/superpowers/specs/`.
 
 - `src/renderer/` — React UI. **Pure presentation. Never access the network here.**
   It talks to the agent only through `window.vanta.*`.
 - `src/preload/` — the typed `contextBridge` API surface. The only bridge between
   renderer and main.
-- `src/main/agent/` — the privileged **Agent**: `discovery`, `vendor`, `classify`, `portscan`, `nmap`, `severity`, `scan`, `rules`, `netstats`, `scheduler`, `probes`, `jsonFileStore`, `ipc`. Each module is single-purpose and independently testable.
-- `src/shared/` — TS interfaces shared across processes (`Device`, `DiscoveredHost`, `OpenPort`, `HostScan`, `ScanResult`, `Vuln`, `ThreatEvent`, `ThreatsState`, `TopologyGraph`, `NetStats`, `VantaBridge`).
+- `src/main/agent/` — the **Agent**. `agent.ts` is an Electron-free orchestrator with all
+  OS access injected; `ipc.ts` wires the real dependencies. Folders:
+  - `network/`: interface + scope, sweep, neighbours, liveness, presence, network registry
+  - `identify/`: NetBIOS, mDNS, SSDP, rDNS, vendor, fingerprint
+  - `scan/`: ports, connect, probes/banners, TLS, nmap, CVE rules, findings, scanner
+  - `threats/`: rules + engine
+  - `store/`: `SqliteStore` on `node:sqlite`, legacy JSON import
+  - `util/`
+
+  Pure logic lives in pure functions with fixture tests.
+- `src/shared/types.ts` — every cross-process type (`Host`, `Device`, `Finding`, `HostScan`,
+  `ScanResult`, `ThreatEvent`, `ThreatsState`, `NetworkInfo`, `AgentStatus`, `Settings`,
+  `NetStats`, `VantaBridge`, …).
+- Renderer state: one `VantaProvider` (`state.tsx`) holds every subscription; views read it
+  via `useVanta()` (`context.ts`) and fire actions with `call()`.
 
 ## Conventions
 
@@ -44,7 +59,10 @@ design spec under `docs/superpowers/specs/`.
   the same visual element — never fake data. See the spec's "honest substitutions".
 - **Commits:** Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`, `refactor:`).
 - **Tests:** the parsers, classifiers, topology layout, threat rules, and scoring are
-  pure functions — cover them with fixture-driven unit tests.
+  pure functions — cover them with fixture-driven unit tests. Renderer tests render
+  inside `VantaProvider` with `installMockBridge()` (`src/renderer/src/testing/`).
+- **Dev-only env vars** (ignored when packaged): `VANTA_USER_DATA` (isolated data dir),
+  `VANTA_OFFLINE=1` (agent sees no interface → sends no packets; required for CI).
 
 ## Security rules (non-negotiable)
 
@@ -54,14 +72,21 @@ design spec under `docs/superpowers/specs/`.
 - No telemetry, no cloud calls, no data exfiltration. Everything stays local.
 - Keep the renderer sandboxed: `contextIsolation: true`, `nodeIntegration: false`.
 
-## Current state — all 6 phases complete
+## Current state — v1.0.0
 
-All tabs are live with real LAN data. Distributable installers are built via `npm run package` (`.dmg` for macOS, `.exe`/NSIS for Windows, `.AppImage` for Linux). Check [CHANGELOG.md](./CHANGELOG.md) for the full phase history.
+All views are live with real LAN data and contain no mock data. Installers come from
+`npm run package`:
+- macOS: dmg/zip
+- Windows: NSIS
+- Linux: AppImage/deb
+
+CI (`.github/workflows/ci.yml`) runs typecheck, lint, unit and E2E tests. See
+[CHANGELOG.md](./CHANGELOG.md) and [docs/ROADMAP.md](./docs/ROADMAP.md).
 
 **Known pending items:**
-- `better-sqlite3` (SQLite) cannot compile for Electron 42 / Node 24.15.0 (V8 external-pointer API change; upstream PR #1475 open). `JsonFileStore` is the current persistent store; it will be replaced by `SqliteStore` when the fix lands via the existing `Store` interface.
-- No custom app icon yet (`resources/` dir is empty); electron-builder uses the default Electron icon.
-- Notarization not configured (needs Apple account setup for distribution outside direct install).
+- Code signing and notarization are not configured; tagged CI builds are unsigned (roadmap R7).
+- Devices that ignore every unicast probe and never appear in the neighbour table can be
+  missed. A raw-ARP Rust sidecar is roadmap R1.
 
 ---
 
