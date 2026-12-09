@@ -24,7 +24,8 @@ export interface Store {
   listEventsByStatus(statuses: EventStatus[]): ThreatEvent[]
   /** Latest event with this fingerprint (any status), or null. */
   latestByFingerprint(fingerprint: string): ThreatEvent | null
-  eventsPerHour(now: number, hours: number): number[]
+  /** Hourly event counts for the trailing window (oldest first), optionally filtered. */
+  eventsPerHour(now: number, hours: number, filter?: (e: ThreatEvent) => boolean): number[]
 
   // findings
   listFindings(): Finding[]

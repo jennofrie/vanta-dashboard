@@ -1,48 +1,62 @@
 import { describe, it, expect } from 'vitest'
-import { buildTopology } from './topology'
 import type { Device } from '@shared/types'
+import { buildTopology, nodeRisk, nodeState, pathEdges, WAN_ID, MAX_TOPOLOGY_HOSTS } from './topology'
 
-const dev = (over: Partial<Device>): Device => ({
-  name: 'n', type: 'Unknown', ico: 'globe', mac: 'M', ip: '10.0.0.9',
-  online: true, signal: 100, role: 'Endpoint', ...over
-})
+function dev(mac: string, over: Partial<Device> = {}): Device {
+  return {
+    name: mac, type: 'Device', ico: 'device', mac, ip: '192.168.1.10', online: true, signal: 90, role: 'Endpoint',
+    deviceClass: 'computer', hostname: null, customName: null, privateMac: false, model: null, os: null, classConfidence: 0.5,
+    classEvidence: [], services: [], latencyMs: 3, firstSeen: 0, lastSeen: 0, trusted: true, notes: '', isGateway: false,
+    isSelf: false, uptime24h: null, securityScore: null, worstSeverity: null, openFindings: 0, ...over
+  }
+}
 
 describe('buildTopology', () => {
-  it('puts the gateway at the centre and others on a ring, with star edges', () => {
-    const gw = dev({ mac: 'GW', role: 'Gateway', ip: '10.0.0.1', name: 'Router' })
-    const a = dev({ mac: 'A', ip: '10.0.0.2' })
-    const b = dev({ mac: 'B', ip: '10.0.0.3', online: false })
-    const { nodes, edges } = buildTopology([gw, a, b])
-
-    const center = nodes.find((n) => n.id === 'GW')!
-    expect(center.x).toBe(50)
-    expect(center.y).toBe(50)
-    expect(edges).toEqual(expect.arrayContaining([['A', 'GW'], ['B', 'GW']]))
-    expect(edges).toHaveLength(2)
-    expect(nodes.find((n) => n.id === 'A')!.state).toBe('ok')
-    expect(nodes.find((n) => n.id === 'B')!.state).toBe('warn')
-    for (const n of nodes) {
+  it('is empty for no devices', () => {
+    expect(buildTopology([])).toEqual({ nodes: [], edges: [], hidden: 0 })
+  })
+  it('centres the gateway with a WAN node and links every host to it', () => {
+    const g = buildTopology([
+      dev('GW', { isGateway: true, ip: '192.168.1.1', ico: 'router' }),
+      dev('SELF', { isSelf: true, ip: '192.168.1.23' }),
+      dev('CAM', { ip: '192.168.1.40', worstSeverity: 'High', securityScore: 80 })
+    ])
+    const gw = g.nodes.find((n) => n.id === 'GW')!
+    expect(gw).toMatchObject({ x: 50, kind: 'gateway' })
+    expect(g.nodes.find((n) => n.id === WAN_ID)).toMatchObject({ kind: 'wan', ico: 'globe' })
+    expect(g.nodes.find((n) => n.id === 'SELF')).toMatchObject({ ico: 'shield', kind: 'self' })
+    expect(g.nodes.find((n) => n.id === 'CAM')).toMatchObject({ state: 'red', risk: 20 })
+    expect(g.edges).toEqual(expect.arrayContaining([['GW', WAN_ID], ['SELF', 'GW'], ['CAM', 'GW']]))
+    for (const n of g.nodes) {
       expect(n.x).toBeGreaterThanOrEqual(0)
       expect(n.x).toBeLessThanOrEqual(100)
       expect(n.y).toBeGreaterThanOrEqual(0)
       expect(n.y).toBeLessThanOrEqual(100)
     }
   })
-
-  it('handles no gateway: all hosts on the ring, no edges', () => {
-    const { nodes, edges } = buildTopology([dev({ mac: 'A' }), dev({ mac: 'B' })])
-    expect(nodes).toHaveLength(2)
-    expect(edges).toHaveLength(0)
+  it('caps the number of drawn hosts and reports the rest', () => {
+    const many = Array.from({ length: 60 }, (_, i) => dev(`M${i}`, { ip: `192.168.1.${i + 2}` }))
+    const g = buildTopology([dev('GW', { isGateway: true, ip: '192.168.1.1' }), ...many])
+    expect(g.nodes.filter((n) => n.kind === 'host')).toHaveLength(MAX_TOPOLOGY_HOSTS)
+    expect(g.hidden).toBe(20)
+    // no two nodes on top of each other
+    const keys = new Set(g.nodes.map((n) => `${n.x},${n.y}`))
+    expect(keys.size).toBe(g.nodes.length)
   })
-
-  it('returns empty graph for no devices', () => {
-    expect(buildTopology([])).toEqual({ nodes: [], edges: [] })
+  it('falls back to self as the hub when the gateway is unknown', () => {
+    const g = buildTopology([dev('SELF', { isSelf: true }), dev('A')])
+    expect(g.nodes[0]).toMatchObject({ id: 'SELF', kind: 'self' })
+    expect(g.nodes.some((n) => n.kind === 'wan')).toBe(false)
   })
-
-  it('marks hosts red/warn from scan severity', () => {
-    const a = dev({ mac: 'A' })
-    const scans = new Map([['A', { mac: 'A', ip: '10.0.0.2', openPorts: [], vulns: [], worstSeverity: 'Critical' as const }]])
-    const { nodes } = buildTopology([dev({ mac: 'GW', role: 'Gateway' }), a], scans)
-    expect(nodes.find((n) => n.id === 'A')!.state).toBe('red')
+  it('path edges walk up to the WAN', () => {
+    const g = buildTopology([dev('GW', { isGateway: true }), dev('A')])
+    expect([...pathEdges(g, 'A')]).toEqual(['A>GW', `GW>${WAN_ID}`])
+    expect(pathEdges(g, null).size).toBe(0)
+  })
+  it('risk and state helpers', () => {
+    expect(nodeState({ worstSeverity: 'Medium' })).toBe('warn')
+    expect(nodeState({ worstSeverity: null })).toBe('ok')
+    expect(nodeRisk({ securityScore: null, trusted: false, isSelf: false })).toBe(15)
+    expect(nodeRisk({ securityScore: 40, trusted: true, isSelf: false })).toBe(60)
   })
 })

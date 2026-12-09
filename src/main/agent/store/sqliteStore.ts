@@ -228,12 +228,13 @@ export class SqliteStore implements Store {
     return r ? parse<ThreatEvent>(r.data) : null
   }
 
-  eventsPerHour(now: number, hours: number): number[] {
+  eventsPerHour(now: number, hours: number, filter?: (e: ThreatEvent) => boolean): number[] {
     const HOUR = 3_600_000
     const start = now - hours * HOUR
     const buckets = Array.from({ length: hours }, () => 0)
-    const rows = this.db.prepare('SELECT ts FROM events WHERE ts > ? AND ts <= ?').all(start, now) as Row[]
+    const rows = this.db.prepare('SELECT ts, data FROM events WHERE ts > ? AND ts <= ?').all(start, now) as Row[]
     for (const r of rows) {
+      if (filter && !filter(parse<ThreatEvent>(r.data))) continue
       const idx = Math.min(hours - 1, Math.floor((Number(r.ts) - start) / HOUR))
       if (idx >= 0) buckets[idx]!++
     }

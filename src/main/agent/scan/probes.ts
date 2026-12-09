@@ -32,6 +32,7 @@ export const HTTP_PORTS = new Set([80, 81, 3000, 5000, 7080, 8000, 8001, 8008, 8
 export const HTTPS_PORTS = new Set([443, 4443, 5001, 8443, 9443])
 
 const text = (b: Buffer | null) => (b ? b.toString('latin1') : '')
+// eslint-disable-next-line no-control-regex -- stripping control bytes from untrusted banners is the point
 const firstLine = (s: string) => s.split(/\r?\n/)[0]!.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 160)
 
 export type Exchange = typeof exchange

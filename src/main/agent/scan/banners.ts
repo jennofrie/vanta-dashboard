@@ -5,6 +5,7 @@ export interface ProductVersion {
   version: string | null
 }
 
+// eslint-disable-next-line no-control-regex -- stripping control bytes from untrusted banners is the point
 const clean = (s: string) => s.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').trim()
 
 /** "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6" → OpenSSH 8.9p1 */
@@ -175,7 +176,7 @@ export function parseRedisPing(text: string): RedisAuth {
 
 /** Reply to "version\r\n". */
 export function parseMemcachedVersion(text: string): string | null {
-  const m = /^VERSION\s+([\w.\-]+)/.exec(text)
+  const m = /^VERSION\s+([\w.-]+)/.exec(text)
   return m ? m[1]! : null
 }
 

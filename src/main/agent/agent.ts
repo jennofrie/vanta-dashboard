@@ -37,6 +37,8 @@ export interface AgentDeps {
 }
 
 const DAY = 86_400_000
+/** What the Network view's "Anomalies" trend counts: Critical/High events that are not informational. */
+const isAnomaly = (e: ThreatEvent) => (e.sev === 'Critical' || e.sev === 'High') && e.rule !== 'BASELINE' && e.rule !== 'NETWORK_CHANGE' && e.rule !== 'IP_CHANGED'
 const STATS_MS = 3_000
 const KV = { settings: 'settings', registry: 'network.registry', lastSweep: 'sweep.lastAt' } as const
 
@@ -272,8 +274,10 @@ export class Agent {
     return { ...this.status, nextSweepAt: this.sweepLoop.nextAt ?? this.status.nextSweepAt }
   }
 
+  /** Devices of the network being monitored (other networks' inventories stay stored, not shown). */
   devices(): Device[] {
-    const hosts = this.store.listHosts()
+    const current = this.ctx?.networkId ?? this.registry.current
+    const hosts = this.store.listHosts().filter((h) => !current || h.networkId === current || h.networkId === null || h.isSelf)
     const scans = new Map(this.store.listHostScans().map((s) => [s.mac, s]))
     const findings = this.store.listFindings()
     const uptime = this.store.uptimeShares(this.d.now(), DAY)
@@ -282,7 +286,7 @@ export class Agent {
   }
 
   stats(): NetStats {
-    return this.acc.snapshot(this.store.listSamples(24), this.store.eventsPerHour(this.d.now(), 12))
+    return this.acc.snapshot(this.store.listSamples(24), this.store.eventsPerHour(this.d.now(), 12, isAnomaly))
   }
 
   scanState(): ScanResult {

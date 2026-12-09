@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type os from 'node:os'
-import { parseResolvConf, selectInterface } from './iface'
+import { parseResolvConf, selectInterface, parseProcNetRoute } from './iface'
 
 const v4 = (address: string, netmask = '255.255.255.0', mac = 'a4:b1:c2:d3:e4:f5', internal = false): os.NetworkInterfaceInfo => ({
   address, netmask, family: 'IPv4', mac, internal, cidr: null
@@ -28,5 +28,25 @@ describe('selectInterface', () => {
 describe('parseResolvConf', () => {
   it('extracts IPv4 nameservers', () => {
     expect(parseResolvConf('# comment\nnameserver 192.168.1.1\nnameserver fe80::1\nsearch lan\nnameserver 1.1.1.1')).toEqual(['192.168.1.1', '1.1.1.1'])
+  })
+})
+
+describe('parseProcNetRoute', () => {
+  const header = 'Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT'
+  it('decodes the little-endian default gateway', () => {
+    const t = `${header}\neth0\t00000000\t010200C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\neth0\t000200C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n`
+    expect(parseProcNetRoute(t)).toBe('192.0.2.1')
+  })
+  it('prefers the lowest metric and skips down or gateway-less routes', () => {
+    const t = [header,
+      'wlan0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0',
+      'eth0\t00000000\t0100000A\t0003\t0\t0\t100\t00000000\t0\t0\t0',
+      'tun0\t00000000\t0101A8C0\t0002\t0\t0\t0\t00000000\t0\t0\t0',
+      'eth1\t00000000\t00000000\t0001\t0\t0\t0\t00000000\t0\t0\t0'].join('\n')
+    expect(parseProcNetRoute(t)).toBe('10.0.0.1')
+  })
+  it('returns null when there is no default route', () => {
+    expect(parseProcNetRoute(header + '\n')).toBeNull()
+    expect(parseProcNetRoute('')).toBeNull()
   })
 })

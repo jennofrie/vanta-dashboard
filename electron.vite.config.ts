@@ -22,6 +22,8 @@ export default defineConfig({
     },
     build: {
       outDir: 'out/renderer',
+      // Never inline assets as data: URIs; the CSP allows fonts/images from 'self' only.
+      assetsInlineLimit: 0,
       rollupOptions: { input: { index: resolve('src/renderer/index.html') } }
     },
     plugins: [react()]

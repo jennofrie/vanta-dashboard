@@ -1,39 +1,78 @@
-import type { Device, HostScan, NetworkNode, NetworkEdge, TopologyGraph, NodeState } from '@shared/types'
+import type { Device, NetworkEdge, NetworkNode, NodeState, TopologyGraph } from '@shared/types'
 
 const round = (n: number): number => Math.round(n * 10) / 10
+export const WAN_ID = 'wan'
+export const MAX_TOPOLOGY_HOSTS = 40
+const RINGS = [{ r: 22, cap: 8 }, { r: 34, cap: 14 }, { r: 45, cap: 18 }]
 
-/** Build a gateway-rooted radial topology from the live device list. Pure. */
-export function buildTopology(devices: Device[], hostScans?: Map<string, HostScan>): TopologyGraph {
-  if (devices.length === 0) return { nodes: [], edges: [] }
+export function nodeState(d: Pick<Device, 'worstSeverity'>): NodeState {
+  if (d.worstSeverity === 'Critical' || d.worstSeverity === 'High') return 'red'
+  if (d.worstSeverity === 'Medium') return 'warn'
+  return 'ok'
+}
 
-  const gateway = devices.find((d) => d.role === 'Gateway') ?? null
-  const others = devices.filter((d) => d !== gateway)
+/** 0–100 (100 = worst): inverse security score when scanned, else a small penalty for untrusted devices. */
+export function nodeRisk(d: Pick<Device, 'securityScore' | 'trusted' | 'isSelf'>): number {
+  if (d.securityScore !== null) return 100 - d.securityScore
+  return d.trusted || d.isSelf ? 0 : 15
+}
+
+const ipNum = (ip: string) => ip.split('.').reduce((n, o) => n * 256 + (Number(o) || 0), 0)
+
+/**
+ * Gateway-centred multi-ring layout with an Internet (WAN) node above the gateway. Pure & deterministic.
+ * Coordinates are percentages of the map box.
+ */
+export function buildTopology(devices: Device[]): TopologyGraph & { hidden: number } {
+  if (devices.length === 0) return { nodes: [], edges: [], hidden: 0 }
+  const gateway = devices.find((d) => d.isGateway) ?? null
+  const center = gateway ?? devices.find((d) => d.isSelf) ?? null
+  const rest = devices
+    .filter((d) => d !== center)
+    .sort((a, b) => Number(b.online) - Number(a.online) || nodeRisk(b) - nodeRisk(a) || ipNum(a.ip) - ipNum(b.ip))
+  const shown = rest.slice(0, MAX_TOPOLOGY_HOSTS).sort((a, b) => ipNum(a.ip) - ipNum(b.ip))
 
   const nodes: NetworkNode[] = []
   const edges: NetworkEdge[] = []
-
-  if (gateway) {
-    nodes.push({ id: gateway.mac, x: 50, y: 50, label: gateway.name, ico: gateway.ico, state: 'ok', meta: gateway.ip })
-  }
-
-  const radius = 34
-  const count = others.length
-  others.forEach((d, i) => {
-    const angle = (i / Math.max(1, count)) * 2 * Math.PI - Math.PI / 2
-    const x = 50 + Math.cos(angle) * radius
-    const y = 50 + Math.sin(angle) * radius
-    const worstSeverity = hostScans?.get(d.mac)?.worstSeverity ?? null
-    let state: NodeState
-    if (worstSeverity === 'Critical' || worstSeverity === 'High') {
-      state = 'red'
-    } else if (worstSeverity === 'Medium') {
-      state = 'warn'
-    } else {
-      state = d.online ? 'ok' : 'warn'
-    }
-    nodes.push({ id: d.mac, x: round(x), y: round(y), label: d.name, ico: d.ico, state, meta: d.ip })
-    if (gateway) edges.push([d.mac, gateway.mac])
+  const node = (d: Device, x: number, y: number, kind: NetworkNode['kind']): NetworkNode => ({
+    id: d.mac, x: round(x), y: round(y), label: d.name, ico: d.isSelf ? 'shield' : d.ico, state: nodeState(d), meta: d.ip, risk: nodeRisk(d), kind
   })
 
-  return { nodes, edges }
+  if (center) {
+    nodes.push(node(center, 50, 54, center.isGateway ? 'gateway' : 'self'))
+    if (center.isGateway) {
+      nodes.push({ id: WAN_ID, x: 50, y: 8, label: 'Internet', ico: 'globe', state: 'blue', meta: 'WAN uplink', risk: 0, kind: 'wan' })
+      edges.push([center.mac, WAN_ID])
+    }
+  }
+
+  // distribute over rings, filling inner rings first
+  let placed = 0
+  for (const ring of RINGS) {
+    const slice = shown.slice(placed, placed + ring.cap)
+    if (slice.length === 0) break
+    const offset = ring.r === RINGS[1]!.r ? Math.PI / slice.length : 0
+    slice.forEach((d, i) => {
+      // start at the top-right so the WAN link above the gateway stays clear
+      const a = -Math.PI / 2 + ((i + 0.5) / slice.length) * 2 * Math.PI + offset
+      nodes.push(node(d, 50 + Math.cos(a) * ring.r, 54 + Math.sin(a) * ring.r * 0.92, d.isSelf ? 'self' : 'host'))
+      if (center) edges.push([d.mac, center.mac])
+    })
+    placed += slice.length
+  }
+  return { nodes, edges, hidden: rest.length - shown.length }
+}
+
+/** Edge keys on the path from `id` up to the WAN (for Path mode). */
+export function pathEdges(graph: TopologyGraph, id: string | null): Set<string> {
+  const out = new Set<string>()
+  if (!id) return out
+  let cur = id
+  for (let guard = 0; guard < 4; guard++) {
+    const e = graph.edges.find(([a]) => a === cur)
+    if (!e) break
+    out.add(`${e[0]}>${e[1]}`)
+    cur = e[1]
+  }
+  return out
 }

@@ -58,6 +58,15 @@ export const Icon = ({ name, size = 16, stroke = 1.6, ...rest }: IconProps) => {
     case "filter":   return <svg {...props}><path d="M3 5h18l-7 9v5l-4-2v-3L3 5z"/></svg>;
     case "calendar": return <svg {...props}><rect x="3" y="5" width="18" height="16" rx="1.5"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>;
     case "more":     return <svg {...props}><circle cx="6" cy="12" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="18" cy="12" r="1.2" fill="currentColor"/></svg>;
+    case "printer":  return <svg {...props}><path d="M7 9V3h10v6"/><rect x="3" y="9" width="18" height="8" rx="1.5"/><path d="M7 14h10v7H7z"/><path d="M17.5 12h.01"/></svg>;
+    case "tablet":   return <svg {...props}><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M11 18h2"/></svg>;
+    case "gamepad":  return <svg {...props}><path d="M7 8h10a4 4 0 0 1 4 4v1a3 3 0 0 1-5.4 1.8L14.5 13h-5l-1.1 1.8A3 3 0 0 1 3 13v-1a4 4 0 0 1 4-4z"/><path d="M7.5 10.5v3M6 12h3"/><path d="M15.5 11h.01M17.5 13h.01"/></svg>;
+    case "download": return <svg {...props}><path d="M12 4v11M7 10l5 5 5-5"/><path d="M4 19h16"/></svg>;
+    case "trash":    return <svg {...props}><path d="M4 7h16M10 11v6M14 11v6"/><path d="M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>;
+    case "check":    return <svg {...props}><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>;
+    case "external": return <svg {...props}><path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>;
+    case "stop":     return <svg {...props}><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>;
+    case "power":    return <svg {...props}><path d="M12 3v8"/><path d="M6.3 7.3a8 8 0 1 0 11.4 0"/></svg>;
     default:         return <svg {...props}><circle cx="12" cy="12" r="9"/></svg>;
   }
 }

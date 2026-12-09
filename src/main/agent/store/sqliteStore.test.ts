@@ -59,6 +59,7 @@ describe('SqliteStore events', () => {
     expect(store.latestByFingerprint('F')?.id).toBe('b')
     expect(store.latestByFingerprint('nope')).toBeNull()
     expect(store.eventsPerHour(12 * HOUR, 3)).toEqual([0, 1, 2])
+    expect(store.eventsPerHour(12 * HOUR, 3, (e) => e.id !== 'b')).toEqual([0, 1, 1])
   })
 })
 

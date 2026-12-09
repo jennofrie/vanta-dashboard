@@ -101,7 +101,7 @@ export function startRuntime(opts: RuntimeOptions): { agent: Agent; stop(): void
         return await fn(...args)
       } catch (err) {
         log.error(`IPC ${channel} failed`, err)
-        throw new Error(err instanceof Error ? err.message : 'internal error')
+        throw new Error(err instanceof Error ? err.message : 'internal error', { cause: err })
       }
     })
   }

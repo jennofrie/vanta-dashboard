@@ -5,6 +5,9 @@ import { createFileLogger } from './logger'
 
 const devUrl = process.env.ELECTRON_RENDERER_URL
 
+// Dev/E2E only: isolate the database, logs and single-instance lock. Packaged builds ignore it.
+if (!app.isPackaged && process.env.VANTA_USER_DATA) app.setPath('userData', process.env.VANTA_USER_DATA)
+
 // One agent per machine: a second instance would double-sweep and fight over the database.
 if (!app.requestSingleInstanceLock()) {
   app.quit()
