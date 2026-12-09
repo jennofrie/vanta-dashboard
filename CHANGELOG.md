@@ -91,6 +91,8 @@ on the previous code.
 - Single-instance lock. Navigation, redirects, webviews and permission requests are denied.
   Only allowlisted documentation links open, and they open in the system browser.
 - The MQTT probe ends its session with a clean DISCONNECT.
+- Build toolchain: `tar` forced to 8.x via `overrides` (electron-builder still pins 7.x),
+  clearing the high-severity node-tar advisories. The shipped app has no known advisories.
 - HTML-escaped reports; CSV formula-injection guard.
 - Rotating local log; uncaught errors are logged, never swallowed.
 
