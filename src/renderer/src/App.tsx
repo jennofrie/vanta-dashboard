@@ -3,6 +3,7 @@ import { Icon } from './components/Icon'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { DashboardView } from './views/DashboardView'
 import { NetworkView } from './views/NetworkView'
+import { ExposureView } from './views/ExposureView'
 import { VulnerabilitiesView } from './views/VulnerabilitiesView'
 import { DevicesView } from './views/DevicesView'
 import { ThreatsView } from './views/ThreatsView'
@@ -22,10 +23,11 @@ const NAV: NavItem[] = [
   { id: "alerts",          label: "Alerts & Incidents",icon: "bell" },
   { id: "devices",         label: "Devices",           icon: "device" },
   { id: "network",         label: "Network",           icon: "network" },
+  { id: "exposure",        label: "Exposure",          icon: "globe" },
   { id: "vulnerabilities", label: "Vulnerabilities",   icon: "bug" },
 ]
 const LABELS: Record<ViewId, string> = {
-  dashboard: 'Dashboard', threats: 'Threats', alerts: 'Alerts & Incidents', devices: 'Devices', network: 'Network',
+  dashboard: 'Dashboard', threats: 'Threats', alerts: 'Alerts & Incidents', devices: 'Devices', network: 'Network', exposure: 'Exposure',
   vulnerabilities: 'Vulnerabilities', help: 'Help & Support', settings: 'Settings'
 }
 
@@ -212,6 +214,7 @@ function Shell() {
           <ErrorBoundary resetKey={view}>
             {view === "dashboard" && <DashboardView/>}
             {view === "network" && <NetworkView/>}
+            {view === "exposure" && <ExposureView/>}
             {view === "vulnerabilities" && <VulnerabilitiesView/>}
             {view === "devices" && <DevicesView/>}
             {view === "threats" && <ThreatsView/>}

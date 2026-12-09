@@ -3,7 +3,8 @@ import { Icon } from '../components/Icon'
 import { Toggle } from '../components/Drawer'
 import { useVanta, call } from '../context'
 import { PROFILE_LABEL } from './constants'
-import { SEVERITIES, type DeepPartial, type ReportFormat, type ScanProfile, type Settings, type Severity } from '@shared/types'
+import { DEFAULT_CANARY_PORTS, SEVERITIES, type DeepPartial, type ReportFormat, type ScanProfile, type Settings, type Severity } from '@shared/types'
+import { relTime } from '../format'
 
 function Field({ label, desc, children }: { label: string; desc?: ReactNode; children: ReactNode }) {
   return (
@@ -26,8 +27,31 @@ function NumberSelect({ value, options, onChange, unit }: { value: number; optio
   )
 }
 
+/** Text input that commits on blur / Enter, so every keystroke is not an IPC round trip. */
+function TextSetting({ value, onCommit, placeholder, type = 'text', label }: { value: string; onCommit: (v: string) => void; placeholder: string; type?: string; label: string }) {
+  // A draft tied to the value it was started from: an external change to `value` discards it.
+  const [st, setSt] = useState({ base: value, draft: value })
+  const draft = st.base === value ? st.draft : value
+  const setDraft = (d: string) => setSt({ base: value, draft: d })
+  return (
+    <input className="input" style={{ width: 260 }} type={type} value={draft} placeholder={placeholder} aria-label={label} spellCheck={false}
+      onChange={(e) => setDraft(e.target.value)} onBlur={() => draft !== value && onCommit(draft)}
+      onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}/>
+  )
+}
+
+function parsePorts(text: string): number[] {
+  return text.split(/[\s,]+/).map((x) => Number(x)).filter((n) => Number.isInteger(n) && n >= 1024 && n <= 65535)
+}
+
 export function SettingsView() {
-  const { settings: s, status, app, api } = useVanta()
+  const { settings: s, status, app, api, intel, canary, devices, now } = useVanta()
+  const [testResult, setTestResult] = useState<string | null>(null)
+  const testIntegrations = () => {
+    setTestResult('Sending…')
+    void api?.integrations.test().then((r) => setTestResult(`${r.ok ? 'Delivered' : 'Failed'} · ${r.detail}`)).catch((e: unknown) => setTestResult(`Failed · ${String(e)}`))
+  }
+  const ignored = s.canary.ignoreMacs.map((m) => devices.find((d) => d.mac === m)?.name ?? m)
   const [confirmClear, setConfirmClear] = useState(false)
   const [exported, setExported] = useState<string | null>(null)
   const set = (patch: DeepPartial<Settings>) => call(api?.settings.update(patch))
@@ -93,6 +117,64 @@ export function SettingsView() {
             <select className="select" value={s.notifications.minSeverity} disabled={!s.notifications.enabled} onChange={(e) => set({ notifications: { minSeverity: e.target.value as Severity } })}>
               {SEVERITIES.map((v) => <option key={v} value={v}>{v} and above</option>)}
             </select>
+          </Field>
+        </div>
+
+        <div className="card">
+          <div className="card-head"><div><div className="card-title">Internet exposure & tripwires</div><div className="card-sub">router edge audit and decoy listeners</div></div></div>
+          <Field label="Router audit" desc="Read-only UPnP / NAT-PMP queries to your router: forwarded ports, external address, NAT type. Never changes router settings.">
+            <Toggle label="Router audit" on={s.edge.enabled} onChange={(v) => set({ edge: { enabled: v } })}/>
+          </Field>
+          <Field label="Audit interval" desc="New port mappings raise an alert at the next audit.">
+            <NumberSelect value={s.edge.intervalMin} options={[5, 15, 30, 60, 360]} onChange={(v) => set({ edge: { intervalMin: v } })} unit={(v) => (v < 60 ? `${v} min` : `${v / 60} h`)}/>
+          </Field>
+          <Field label="Tripwires" desc={<>Decoy ports on this computer. Any device connecting to one is probing your network. {canary.listening.length ? `Armed on ${canary.listening.join(', ')}.` : ''} Your OS firewall may ask once to allow incoming connections.</>}>
+            <Toggle label="Tripwires" on={s.canary.enabled} onChange={(v) => set({ canary: { enabled: v } })}/>
+          </Field>
+          <Field label="Tripwire ports" desc={`1024–65535, comma separated. Default ${DEFAULT_CANARY_PORTS.join(', ')}.${canary.failed.length ? ` Skipped: ${canary.failed.map((f) => `${f.port} (${f.reason})`).join(', ')}.` : ''}`}>
+            <TextSetting label="Tripwire ports" value={s.canary.ports.join(', ')} placeholder={DEFAULT_CANARY_PORTS.join(', ')} onCommit={(v) => set({ canary: { ports: parsePorts(v) } })}/>
+          </Field>
+          <Field label="Ignored devices" desc={ignored.length ? `Not alerted: ${ignored.join(', ')}.` : 'Monitoring tools you run (a NAS doing network scans, Home Assistant) can be ignored from the device drawer.'}>
+            {s.canary.ignoreMacs.length > 0 ? <button className="btn ghost" onClick={() => set({ canary: { ignoreMacs: [] } })}>Clear</button> : <span></span>}
+          </Field>
+        </div>
+
+        <div className="card">
+          <div className="card-head"><div><div className="card-title">Threat intelligence</div><div className="card-sub">downloaded only when you ask</div></div></div>
+          <Field label="Known Exploited Vulnerabilities" desc={intel.kevUpdatedAt ? `${intel.kevCount} CVEs · catalog ${intel.kevCatalogVersion ?? '—'} · updated ${relTime(intel.kevUpdatedAt, now)}. Findings and your router model are flagged when attackers actively exploit them.` : 'CISA\'s catalog of vulnerabilities exploited in the wild. One HTTPS request to www.cisa.gov; nothing about your network is sent.'}>
+            <button className="btn" disabled={intel.updating} onClick={() => call(api?.intel.updateKev())}><Icon name="download" size={12}/>{intel.updating ? 'Updating…' : intel.kevUpdatedAt ? 'Update' : 'Download'}</button>
+          </Field>
+          {intel.error && <div className="banner" style={{ marginTop: 8 }}><Icon name="threat" size={14}/>{intel.error}</div>}
+        </div>
+
+        <div className="card">
+          <div className="card-head"><div><div className="card-title">Integrations</div><div className="card-sub">off unless you add an endpoint you control</div></div></div>
+          <Field label="Webhook URL" desc="POSTs JSON for new alerts (Home Assistant, n8n, your own server).">
+            <TextSetting label="Webhook URL" value={s.integrations.webhookUrl} placeholder="https://…" onCommit={(v) => set({ integrations: { webhookUrl: v } })}/>
+          </Field>
+          <Field label="Webhook secret" desc="Optional. Adds an X-Vanta-Signature: sha256=<HMAC> header so the receiver can verify the sender.">
+            <TextSetting label="Webhook secret" type="password" value={s.integrations.webhookSecret} placeholder="none" onCommit={(v) => set({ integrations: { webhookSecret: v } })}/>
+          </Field>
+          <Field label="ntfy topic URL" desc="Push notifications to your phone via ntfy.sh or a self-hosted ntfy server.">
+            <TextSetting label="ntfy topic URL" value={s.integrations.ntfyUrl} placeholder="https://ntfy.sh/your-topic" onCommit={(v) => set({ integrations: { ntfyUrl: v } })}/>
+          </Field>
+          <Field label="Minimum severity">
+            <select className="select" value={s.integrations.minSeverity} onChange={(e) => set({ integrations: { minSeverity: e.target.value as Severity } })}>
+              {SEVERITIES.map((v) => <option key={v} value={v}>{v} and above</option>)}
+            </select>
+          </Field>
+          <Field label="Test delivery" desc={testResult ?? 'Sends a sample alert to each configured endpoint.'}>
+            <button className="btn" disabled={!s.integrations.webhookUrl && !s.integrations.ntfyUrl} onClick={testIntegrations}><Icon name="play" size={10}/>Send test</button>
+          </Field>
+        </div>
+
+        <div className="card">
+          <div className="card-head"><div><div className="card-title">Background</div><div className="card-sub">keep watching with the window closed</div></div></div>
+          <Field label="Run in background" desc="Closing the window keeps VANTA monitoring from the system tray / menu bar. Quit from the tray menu.">
+            <Toggle label="Run in background" on={s.background.runInBackground} onChange={(v) => set({ background: { runInBackground: v } })}/>
+          </Field>
+          <Field label="Launch at login" desc={app?.platform === 'linux' ? 'Not available on Linux yet: add VANTA to your desktop\'s startup applications.' : 'Start VANTA when you sign in.'}>
+            <Toggle label="Launch at login" on={s.background.launchAtLogin} onChange={(v) => set({ background: { launchAtLogin: v } })}/>
           </Field>
         </div>
 

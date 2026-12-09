@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import type { AgentStatus, AppInfo, Device, NetStats, NetworkInfo, ScanResult, Settings, ThreatsState, VantaBridge } from '@shared/types'
+import type { AgentStatus, AppInfo, CanaryState, Device, EdgeState, IntelState, NetStats, NetworkInfo, ScanResult, Settings, ThreatsState, VantaBridge } from '@shared/types'
 import { DEFAULT_SETTINGS } from '@shared/types'
-import { VantaContext, EMPTY_NETWORK, EMPTY_SCAN, EMPTY_STATS, EMPTY_STATUS, EMPTY_THREATS, type VantaState } from './context'
+import { VantaContext, EMPTY_CANARY, EMPTY_EDGE, EMPTY_INTEL, EMPTY_NETWORK, EMPTY_SCAN, EMPTY_STATS, EMPTY_STATUS, EMPTY_THREATS, type VantaState } from './context'
 
 function bridge(): VantaBridge | null {
   return typeof window !== 'undefined' && (window as { vanta?: VantaBridge }).vanta ? window.vanta : null
@@ -18,6 +18,9 @@ export function VantaProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS)
   const [network, setNetwork] = useState<NetworkInfo>(EMPTY_NETWORK)
   const [status, setStatus] = useState<AgentStatus>(EMPTY_STATUS)
+  const [edge, setEdge] = useState<EdgeState>(EMPTY_EDGE)
+  const [canary, setCanary] = useState<CanaryState>(EMPTY_CANARY)
+  const [intel, setIntel] = useState<IntelState>(EMPTY_INTEL)
   const [app, setApp] = useState<AppInfo | null>(null)
   const [now, setNow] = useState(() => Date.now())
 
@@ -39,7 +42,10 @@ export function VantaProvider({ children }: { children: ReactNode }) {
       api.threats.subscribe(guard(setThreats)),
       api.settings.subscribe(guard(setSettings)),
       api.network.subscribe(guard(setNetwork)),
-      api.status.subscribe(guard(setStatus))
+      api.status.subscribe(guard(setStatus)),
+      api.edge.subscribe(guard(setEdge)),
+      api.canary.subscribe(guard(setCanary)),
+      api.intel.subscribe(guard(setIntel))
     ]
     const swallow = () => undefined
     void Promise.allSettled([
@@ -50,6 +56,9 @@ export function VantaProvider({ children }: { children: ReactNode }) {
       api.settings.get().then(guard(setSettings), swallow),
       api.network.current().then(guard(setNetwork), swallow),
       api.status.current().then(guard(setStatus), swallow),
+      api.edge.current().then(guard(setEdge), swallow),
+      api.canary.current().then(guard(setCanary), swallow),
+      api.intel.current().then(guard(setIntel), swallow),
       api.app.info().then(guard(setApp), swallow)
     ]).then(() => {
       if (live) setReady(true)
@@ -61,8 +70,8 @@ export function VantaProvider({ children }: { children: ReactNode }) {
   }, [api])
 
   const value = useMemo<VantaState>(
-    () => ({ ready, devices, stats, scan, threats, settings, network, status, app, now, api }),
-    [ready, devices, stats, scan, threats, settings, network, status, app, now, api]
+    () => ({ ready, devices, stats, scan, threats, settings, network, status, edge, canary, intel, app, now, api }),
+    [ready, devices, stats, scan, threats, settings, network, status, edge, canary, intel, app, now, api]
   )
   return <VantaContext.Provider value={value}>{children}</VantaContext.Provider>
 }

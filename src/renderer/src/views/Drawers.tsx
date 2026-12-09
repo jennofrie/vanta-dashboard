@@ -27,7 +27,7 @@ function PresenceStrip({ sessions, now }: { sessions: PresenceSession[]; now: nu
 }
 
 export function DeviceDrawer({ mac }: { mac: string }) {
-  const { devices, scan, now, api } = useVanta()
+  const { devices, scan, now, api, settings } = useVanta()
   const nav = useNav()
   const d: Device | undefined = devices.find((x) => x.mac === mac)
   const [name, setName] = useState(d?.customName ?? '')
@@ -73,6 +73,13 @@ export function DeviceDrawer({ mac }: { mac: string }) {
             <div className="field" style={{ padding: 0, border: 0 }}>
               <div><div className="fl">Trusted</div><div className="fd">Trusted devices don't lower the health score.</div></div>
               <Toggle label="Trusted" on={d.trusted} onChange={(v) => call(api?.devices.update(mac, { trusted: v }))}/>
+            </div>
+          )}
+          {!d.isSelf && (
+            <div className="field" style={{ padding: 0, border: 0 }}>
+              <div><div className="fl">Ignore tripwires</div><div className="fd">For monitoring tools you run that scan the network on purpose.</div></div>
+              <Toggle label="Ignore tripwires" on={settings.canary.ignoreMacs.includes(mac)}
+                onChange={(v) => call(api?.settings.update({ canary: { ignoreMacs: v ? [...settings.canary.ignoreMacs, mac] : settings.canary.ignoreMacs.filter((m) => m !== mac) } }))}/>
             </div>
           )}
         </div>
@@ -156,8 +163,18 @@ export function FindingDrawer({ findingKey }: { findingKey: string }) {
         <span className={`sev ${SEV_CLASS[f.severity]}`}>{f.severity}</span>
         <span className="pill mono">{f.category === 'cve' ? `CVSS ${f.score}` : `risk ${f.score}`}</span>
         <span className="pill mono">{f.patch}</span>
+        {f.exploited && <span className="sev crit">Actively exploited</span>}
         <span className="card-sub" style={{ marginLeft: 'auto' }}>first seen {relTime(f.firstSeen, now)}</span>
       </div>
+      {f.exploited && (
+        <Section title="Exploited in the wild">
+          <div className="prose">
+            CISA added {f.exploited.cve} to its Known Exploited Vulnerabilities catalog on {f.exploited.dateAdded}
+            {f.exploited.ransomware ? ' and reports its use in ransomware campaigns' : ''}. Treat it as urgent.
+            {f.exploited.requiredAction ? ` Required action: ${f.exploited.requiredAction}` : ''}
+          </div>
+        </Section>
+      )}
       <Section title="What it means"><div className="prose">{f.description}</div></Section>
       <Section title="Evidence"><div className="prose mono" style={{ fontSize: 11.5 }}>{f.evidence}</div></Section>
       <Section title="How to fix"><div className="prose">{f.remediation}</div></Section>

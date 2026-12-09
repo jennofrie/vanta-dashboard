@@ -1,6 +1,6 @@
-import type { Device, Finding, ThreatEvent, VantaBridge } from '@shared/types'
+import type { CanaryState, Device, EdgeState, Finding, IntelState, ThreatEvent, VantaBridge } from '@shared/types'
 import { DEFAULT_SETTINGS } from '@shared/types'
-import { EMPTY_NETWORK, EMPTY_SCAN, EMPTY_STATS, EMPTY_STATUS, EMPTY_THREATS } from '../context'
+import { EMPTY_CANARY, EMPTY_EDGE, EMPTY_INTEL, EMPTY_NETWORK, EMPTY_SCAN, EMPTY_STATS, EMPTY_STATUS, EMPTY_THREATS } from '../context'
 
 export function device(mac: string, over: Partial<Device> = {}): Device {
   return {
@@ -29,6 +29,9 @@ export interface MockData {
   devices?: Device[]
   findings?: Finding[]
   events?: ThreatEvent[]
+  edge?: EdgeState
+  canary?: CanaryState
+  intel?: IntelState
 }
 
 /** In-memory bridge; records calls so tests can assert on actions. */
@@ -56,6 +59,10 @@ export function installMockBridge(data: MockData = {}): { calls: Array<[string, 
     settings: { get: rec('settings.get', DEFAULT_SETTINGS), update: rec('settings.update', DEFAULT_SETTINGS), subscribe: sub },
     report: { export: rec('report.export', { saved: false, path: null }) },
     data: { clear: rec('data.clear', undefined) },
+    edge: { current: rec('edge.current', data.edge ?? EMPTY_EDGE), subscribe: sub, audit: rec('edge.audit', undefined) },
+    canary: { current: rec('canary.current', data.canary ?? EMPTY_CANARY), subscribe: sub },
+    intel: { current: rec('intel.current', data.intel ?? EMPTY_INTEL), subscribe: sub, updateKev: rec('intel.updateKev', undefined) },
+    integrations: { test: rec('integrations.test', { ok: true, detail: 'hooks.example: HTTP 204' }) },
     onNavigate: sub
   }
   ;(window as unknown as { vanta: VantaBridge }).vanta = api
