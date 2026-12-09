@@ -1,7 +1,7 @@
 {
   "name": "vanta-dashboard",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Local network security monitor: device discovery, vulnerability scanning, live topology and a threat feed for your own LAN.",
   "author": {
     "name": "JD Digital Systems"

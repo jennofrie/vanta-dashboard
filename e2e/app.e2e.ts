@@ -67,7 +67,7 @@ describe('VANTA (packaged build, offline agent)', () => {
   it('navigates every view without errors', async () => {
     for (const [nav, marker] of [
       ['Threats', 'Live Threat Feed'], ['Alerts & Incidents', 'Acknowledge all'], ['Devices', 'Connected Devices'],
-      ['Network', 'Network Topology'], ['Vulnerabilities', 'Active Vulnerabilities'], ['Help & Support', 'What VANTA does'],
+      ['Network', 'Network Topology'], ['Exposure', 'Router edge'], ['Vulnerabilities', 'Active Vulnerabilities'], ['Help & Support', 'What VANTA does'],
       ['Settings', 'Sweep interval'], ['Dashboard', 'System Health']
     ] as const) {
       await win.locator('.nav-item', { hasText: nav }).first().click()
@@ -90,6 +90,21 @@ describe('VANTA (packaged build, offline agent)', () => {
     expect(s.retentionDays).toBeLessThan(1e9)
     expect(['quick', 'standard', 'extended']).toContain(s.scanProfile)
     expect(s).not.toHaveProperty('extra')
+  })
+
+  it('exposes the 1.1 bridge and refuses hostile integration settings', async () => {
+    const edge = await win.evaluate(() => window.vanta.edge.current())
+    expect(edge.upnp).toBe('not-checked') // offline: no router was contacted
+    const canary = await win.evaluate(() => window.vanta.canary.current())
+    expect(canary.listening).toEqual([])
+    const intel = await win.evaluate(() => window.vanta.intel.current())
+    expect(intel.updating).toBe(false)
+    const s = await win.evaluate(() =>
+      window.vanta.settings.update({ integrations: { webhookUrl: 'file:///etc/passwd', ntfyUrl: 'https://ntfy.sh/t' }, canary: { ports: [22, 70000] } } as never))
+    expect(s.integrations.webhookUrl).toBe('')
+    expect(s.integrations.ntfyUrl).toBe('https://ntfy.sh/t')
+    expect(s.canary.ports.every((p: number) => p >= 1024 && p <= 65535)).toBe(true)
+    await win.evaluate(() => window.vanta.settings.update({ integrations: { ntfyUrl: '' } }))
   })
 
   it('logged no renderer errors', () => {

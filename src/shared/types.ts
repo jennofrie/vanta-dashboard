@@ -141,6 +141,8 @@ export interface NetworkInfo {
   gatewayIp: string | null
   gatewayMac: string | null
   dnsServers: string[]
+  /** DHCP server the OS learned its lease from (null when static or unknown). */
+  dhcpServer: string | null
   ssid: string | null
   /** Network fingerprint: gateway MAC when known, else `${cidr}|${gatewayIp}`. */
   networkId: string | null
@@ -230,6 +232,20 @@ export interface Finding {
   references: string[]
   firstSeen: number
   lastSeen: number
+  /** Set when the CVE is in CISA's Known Exploited Vulnerabilities catalog (after an intel update). */
+  exploited?: KevMatch | null
+}
+
+/** A Known Exploited Vulnerabilities (CISA KEV) entry as shown on a finding or router advisory. */
+export interface KevMatch {
+  cve: string
+  name: string
+  vendorProject: string
+  product: string
+  dateAdded: string
+  dueDate: string
+  ransomware: boolean
+  requiredAction: string
 }
 
 export interface HostScan {
@@ -278,7 +294,9 @@ export interface ScanRequest {
 
 export const THREAT_RULES = [
   'BASELINE', 'NETWORK_CHANGE', 'NEW_DEVICE', 'DEVICE_OFFLINE', 'IP_CHANGED', 'GATEWAY_CHANGE',
-  'GATEWAY_MAC_CHANGE', 'DNS_CHANGE', 'NEW_OPEN_PORT', 'NEW_FINDING', 'HOST_FINDINGS'
+  'GATEWAY_MAC_CHANGE', 'DNS_CHANGE', 'NEW_OPEN_PORT', 'NEW_FINDING', 'HOST_FINDINGS',
+  'UPNP_MAPPING', 'WAN_IP_CHANGE', 'ROUTER_ADVISORY', 'CANARY_TOUCH', 'CANARY_SCAN', 'ARP_CONFLICT',
+  'DHCP_SERVER_CHANGE'
 ] as const
 export type ThreatRule = (typeof THREAT_RULES)[number]
 
@@ -310,6 +328,85 @@ export interface ThreatsState {
 }
 
 // ---------------------------------------------------------------------------
+// Internet exposure (router edge audit)
+// ---------------------------------------------------------------------------
+
+export interface PortMapping {
+  protocol: 'TCP' | 'UDP'
+  externalPort: number
+  internalClient: string
+  internalPort: number
+  description: string
+  enabled: boolean
+  /** Seconds; 0 = permanent. */
+  leaseSec: number
+  /** Restricts the source address when set ('' = any internet host). */
+  remoteHost: string
+  internalMac: string | null
+  device: string | null
+  /** Forwards a service that is dangerous to expose (remote desktop, SMB, telnet, databases…). */
+  risky: boolean
+}
+
+export type NatKind = 'public' | 'cgnat' | 'double-nat' | 'unknown'
+
+export interface RouterIdentity {
+  friendlyName: string | null
+  manufacturer: string | null
+  modelName: string | null
+  modelNumber: string | null
+}
+
+export interface EdgeState {
+  checkedAt: number | null
+  checking: boolean
+  gatewayIp: string | null
+  /** UPnP IGD answered read-only queries. 'unavailable' is the safer state. */
+  upnp: 'available' | 'unavailable' | 'not-checked'
+  natPmp: boolean
+  router: RouterIdentity | null
+  externalIp: string | null
+  externalIpSource: 'upnp' | 'nat-pmp' | null
+  nat: NatKind
+  mappings: PortMapping[]
+  /** Actively exploited vulnerabilities (CISA KEV) affecting the router's vendor and model. */
+  advisories: KevMatch[]
+  error: string | null
+}
+
+// ---------------------------------------------------------------------------
+// LAN tripwires (canary listeners)
+// ---------------------------------------------------------------------------
+
+export interface CanaryHit {
+  ts: number
+  ip: string
+  port: number
+  mac: string | null
+  device: string | null
+}
+
+export interface CanaryState {
+  enabled: boolean
+  boundIp: string | null
+  listening: number[]
+  failed: Array<{ port: number; reason: string }>
+  hits: CanaryHit[]
+}
+
+// ---------------------------------------------------------------------------
+// Threat intelligence
+// ---------------------------------------------------------------------------
+
+export interface IntelState {
+  kevCount: number
+  kevUpdatedAt: number | null
+  kevCatalogVersion: string | null
+  updating: boolean
+  error: string | null
+}
+
+// ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
 
@@ -333,7 +430,32 @@ export interface Settings {
     minSeverity: Severity
   }
   retentionDays: number
+  /** Read-only router audit: UPnP port mappings, external address, NAT type. */
+  edge: {
+    enabled: boolean
+    intervalMin: number
+  }
+  /** Decoy listeners on this computer; any LAN connection to them is an alert. */
+  canary: {
+    enabled: boolean
+    ports: number[]
+    ignoreMacs: string[]
+  }
+  /** Opt-in alert delivery to endpoints the user controls. */
+  integrations: {
+    webhookUrl: string
+    webhookSecret: string
+    ntfyUrl: string
+    minSeverity: Severity
+  }
+  background: {
+    runInBackground: boolean
+    launchAtLogin: boolean
+  }
 }
+
+/** Ports attackers commonly probe and desktops rarely use; a busy port is skipped at start-up. */
+export const DEFAULT_CANARY_PORTS = [1433, 2323, 3389, 5900, 8081, 9200]
 
 export const DEFAULT_SETTINGS: Settings = {
   sweepIntervalSec: 60,
@@ -346,10 +468,14 @@ export const DEFAULT_SETTINGS: Settings = {
   tlsChecks: true,
   discovery: { netbios: true, mdns: true, ssdp: true, reverseDns: true },
   notifications: { enabled: true, minSeverity: 'High' },
-  retentionDays: 90
+  retentionDays: 90,
+  edge: { enabled: true, intervalMin: 15 },
+  canary: { enabled: false, ports: DEFAULT_CANARY_PORTS, ignoreMacs: [] },
+  integrations: { webhookUrl: '', webhookSecret: '', ntfyUrl: '', minSeverity: 'High' },
+  background: { runInBackground: false, launchAtLogin: false }
 }
 
-export type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K] }
+export type DeepPartial<T> = { [K in keyof T]?: T[K] extends readonly unknown[] ? T[K] : T[K] extends object ? DeepPartial<T[K]> : T[K] }
 
 export const REPORT_FORMATS = ['html', 'csv', 'json'] as const
 export type ReportFormat = (typeof REPORT_FORMATS)[number]
@@ -406,6 +532,24 @@ export interface VantaBridge {
   }
   report: {
     export(format: ReportFormat): Promise<{ saved: boolean; path: string | null }>
+  }
+  edge: {
+    current(): Promise<EdgeState>
+    subscribe(cb: (state: EdgeState) => void): Unsubscribe
+    audit(): Promise<void>
+  }
+  canary: {
+    current(): Promise<CanaryState>
+    subscribe(cb: (state: CanaryState) => void): Unsubscribe
+  }
+  intel: {
+    current(): Promise<IntelState>
+    subscribe(cb: (state: IntelState) => void): Unsubscribe
+    /** Downloads the CISA KEV catalog (the only intel source; user-initiated). */
+    updateKev(): Promise<void>
+  }
+  integrations: {
+    test(): Promise<{ ok: boolean; detail: string }>
   }
   data: {
     clear(): Promise<void>

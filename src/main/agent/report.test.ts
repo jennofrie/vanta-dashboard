@@ -5,7 +5,7 @@ import { makeFinding } from './testing/fixtures'
 const data = (): ReportData => ({
   generatedAt: Date.UTC(2026, 11, 9),
   appVersion: '1.0.0',
-  network: { iface: 'en0', ip: '192.168.1.2', mac: null, netmask: null, cidr: '192.168.1.0/24', gatewayIp: '192.168.1.1', gatewayMac: null, dnsServers: [], ssid: '<Home>', networkId: null, scopeSize: 253 },
+  network: { iface: 'en0', ip: '192.168.1.2', mac: null, netmask: null, cidr: '192.168.1.0/24', gatewayIp: '192.168.1.1', gatewayMac: null, dnsServers: [], dhcpServer: null, ssid: '<Home>', networkId: null, scopeSize: 253 },
   devices: [],
   scan: { scanning: false, progress: null, profile: null, lastScanAt: null, lastDurationMs: null, lastError: null, nmapAvailable: false, findings: [makeFinding('M', 'EXPOSURE-23', { title: '=HYPERLINK("x")', severity: 'High', evidence: 'a, "b"' })], hosts: [], history: [] },
   threats: { events: [], activeCount: 0, openCount: 0, acknowledgedCount: 0, lastUpdated: null }

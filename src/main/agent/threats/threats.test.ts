@@ -11,7 +11,7 @@ import type { ScanReport } from '../scan/scanner'
 const GW = '9C:4F:02:EE:11:01'
 const ctx = (over: Partial<SweepContext> = {}): SweepContext => ({
   iface: { name: 'en0', ip: '192.168.1.23', mac: 'A4:00:00:00:00:01', netmask: '255.255.255.0' } as SweepContext['iface'],
-  cidr: '192.168.1.0/24', targets: [], gatewayIp: '192.168.1.1', gatewayMac: GW, dnsServers: ['192.168.1.1'], ssid: 'Home', networkId: GW,
+  cidr: '192.168.1.0/24', targets: [], gatewayIp: '192.168.1.1', gatewayMac: GW, dnsServers: ['192.168.1.1'], dhcpServer: '192.168.1.1', ssid: 'Home', networkId: GW,
   ...over
 })
 const memory = (over: Partial<NetworkMemory> = {}): NetworkMemory => ({
@@ -179,5 +179,33 @@ describe('ThreatEngine', () => {
     expect(msg.title).toBe('VANTA · Critical: Gateway changed')
     expect(msg.body).toMatch(/\+1 more alert$/)
     expect(summarizeForNotification([])).toBeNull()
+  })
+})
+
+describe('evaluateSweep: DHCP and ARP integrity (1.1)', () => {
+  it('flags a different DHCP server on a known network and remembers servers per network', () => {
+    const out = evaluateSweep(input({ known: memory({ dhcpServer: '192.168.1.1' }), ctx: ctx({ dhcpServer: '192.168.1.66' }), hosts: [h('AA:00:00:00:00:66', { ip: '192.168.1.66' })] }))
+    const c = out.candidates.find((x) => x.rule === 'DHCP_SERVER_CHANGE')!
+    expect(c.sev).toBe('High')
+    expect(c.hostMac).toBe('AA:00:00:00:00:66')
+    expect(rules(evaluateSweep(input({ known: memory({ dhcpServer: '192.168.1.1' }) })))).not.toContain('DHCP_SERVER_CHANGE')
+    expect(rules(evaluateSweep(input({ known: memory(), ctx: ctx({ dhcpServer: '192.168.1.66' }) })))).not.toContain('DHCP_SERVER_CHANGE')
+    expect(observeNetwork(EMPTY_REGISTRY(), ctx({ dhcpServer: '192.168.1.1' }), 1).networks[GW]!.dhcpServer).toBe('192.168.1.1')
+  })
+
+  it('flags a device answering for another known device, but not routers, and resolves live conflicts', () => {
+    const nas = h('AA:00:00:00:00:10', { ip: '192.168.1.10', customName: 'NAS' })
+    const evil = h('AA:00:00:00:00:66', { ip: '192.168.1.66' })
+    const mesh = h('AA:00:00:00:00:77', { ip: '192.168.1.77', deviceClass: 'router' })
+    const out = evaluateSweep(input({
+      prevHosts: [nas, evil, mesh], hosts: [nas, evil, mesh],
+      multiIp: new Map([[evil.mac, ['192.168.1.66', '192.168.1.10']], [mesh.mac, ['192.168.1.77', '192.168.1.10']]]),
+      liveArpConflicts: [evil.mac, 'AA:00:00:00:00:99']
+    }))
+    const arp = out.candidates.filter((c) => c.rule === 'ARP_CONFLICT')
+    expect(arp).toHaveLength(1)
+    expect(arp[0]!.desc).toContain('192.168.1.10 (NAS)')
+    expect(out.resolve).toContain(`ARP_CONFLICT|${GW}|AA:00:00:00:00:99`)
+    expect(out.resolve).not.toContain(`ARP_CONFLICT|${GW}|${evil.mac}`)
   })
 })

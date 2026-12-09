@@ -19,6 +19,8 @@ export interface SweepContext {
   gatewayIp: string | null
   gatewayMac: string | null
   dnsServers: string[]
+  /** DHCP server of this computer's lease (null when static or unknown). */
+  dhcpServer: string | null
   ssid: string | null
   networkId: string
 }
@@ -30,6 +32,8 @@ export interface SweepDeps {
   getGatewayIp(): Promise<string | null>
   getDnsServers(): Promise<string[]>
   getSsid(): Promise<string | null>
+  /** DHCP server for the interface (optional: absent in older test doubles). */
+  getDhcpServer?(iface: string, ip: string): Promise<string | null>
   /** UDP to every target. With names=true it is a NetBIOS NBSTAT query; otherwise a bare prime. */
   primeSweep(targets: string[], names: boolean): Promise<Map<string, NetbiosInfo>>
   mdnsScan(): Promise<Map<string, MdnsInfo>>
@@ -90,7 +94,11 @@ export async function resolveContext(deps: SweepDeps): Promise<SweepContext | nu
   const iface = selectInterface(deps.getInterfaces(), gatewayIp)
   if (!iface) return null
   const scope = scopeTargets(iface.cidr, iface.ip)
-  const [dnsServers, ssid] = await Promise.all([deps.getDnsServers(), deps.getSsid()])
+  const [dnsServers, ssid, dhcpServer] = await Promise.all([
+    deps.getDnsServers(),
+    deps.getSsid(),
+    deps.getDhcpServer ? deps.getDhcpServer(iface.name, iface.ip).catch(() => null) : Promise.resolve(null)
+  ])
   return {
     iface,
     cidr: scope.cidr,
@@ -98,6 +106,7 @@ export async function resolveContext(deps: SweepDeps): Promise<SweepContext | nu
     gatewayIp,
     gatewayMac: null,
     dnsServers,
+    dhcpServer,
     ssid,
     networkId: ''
   }

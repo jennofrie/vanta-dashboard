@@ -345,7 +345,7 @@ export class SqliteStore implements Store {
       for (const t of ['hosts', 'presence', 'events', 'findings', 'host_scans', 'scans', 'samples']) {
         this.db.exec(`DELETE FROM ${t}`)
       }
-      this.db.prepare("DELETE FROM kv WHERE key != 'settings'").run()
+      this.db.prepare("DELETE FROM kv WHERE key NOT IN ('settings', 'intel.kev', 'intel.kevMeta')").run()
     })
   }
 

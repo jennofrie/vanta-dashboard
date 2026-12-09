@@ -61,6 +61,23 @@ const api: VantaBridge = {
   data: {
     clear: () => invoke('data:clear')
   },
+  edge: {
+    current: () => invoke('edge:current'),
+    subscribe: (cb) => on('edge', cb),
+    audit: () => invoke('edge:audit')
+  },
+  canary: {
+    current: () => invoke('canary:current'),
+    subscribe: (cb) => on('canary', cb)
+  },
+  intel: {
+    current: () => invoke('intel:current'),
+    subscribe: (cb) => on('intel', cb),
+    updateKev: () => invoke('intel:updateKev')
+  },
+  integrations: {
+    test: () => invoke('integrations:test')
+  },
   onNavigate: (cb) => on('navigate', cb)
 }
 

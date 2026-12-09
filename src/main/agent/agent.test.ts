@@ -19,7 +19,14 @@ interface World {
   dns: string[]
 }
 
-function harness(world: World) {
+interface Extras {
+  edge?: AgentDeps['edge']
+  canary?: AgentDeps['canary']
+  fetchJson?: AgentDeps['fetchJson']
+  post?: AgentDeps['post']
+}
+
+function harness(world: World, extras: Extras = {}) {
   let t = Date.UTC(2026, 11, 9, 12)
   const pushes: Array<[Channel, unknown]> = []
   const notes: string[] = []
@@ -52,7 +59,8 @@ function harness(world: World) {
   const deps: AgentDeps = {
     store, sweep, scanner, now: () => t, log: nullLogger,
     netStats: async () => ({ rxMbps: 1, txMbps: 2 }),
-    host: { broadcast: (c, p) => pushes.push([c, p]), notify: (title) => notes.push(title) }
+    host: { broadcast: (c, p) => pushes.push([c, p]), notify: (title) => notes.push(title) },
+    ...extras
   }
   const agent = new Agent(deps)
   return { agent, store, pushes, notes, advance: (ms: number) => { t += ms } }

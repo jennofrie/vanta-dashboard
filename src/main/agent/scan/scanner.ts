@@ -12,6 +12,8 @@ export interface ScanTarget {
   mac: string
   ip: string
   system: string
+  /** Ports never reported for this host (VANTA's own tripwire listeners on this computer). */
+  skipPorts?: number[]
 }
 
 export interface ScannerDeps {
@@ -64,7 +66,9 @@ export async function scanHost(
   signal?: AbortSignal
 ): Promise<HostOutcome> {
   const timing = PROFILE_TIMING[opts.profile]
-  const open = await deps.scanPorts(target.ip, PROFILE_PORTS[opts.profile], { ...timing, signal })
+  const skip = new Set(target.skipPorts ?? [])
+  const open = (await deps.scanPorts(target.ip, PROFILE_PORTS[opts.profile].filter((p) => !skip.has(p)), { ...timing, signal }))
+    .filter((p) => !skip.has(p))
   const flags = new Map<number, ProbeFlags>()
   let ports: OpenPort[] = open.map((port) => ({ port, service: null, product: null, version: null, banner: null, cpe: [], tls: null }))
 

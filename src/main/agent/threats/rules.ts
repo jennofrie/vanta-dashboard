@@ -41,6 +41,8 @@ export interface SweepEvalInput {
   hosts: Host[]
   transitions: Array<{ mac: string; online: boolean }>
   multiIp: Map<string, string[]>
+  /** MACs with a live ARP_CONFLICT event (so only those can be auto-resolved). */
+  liveArpConflicts?: string[]
 }
 
 export function evaluateSweep(i: SweepEvalInput): RuleOutput {
@@ -111,6 +113,38 @@ export function evaluateSweep(i: SweepEvalInput): RuleOutput {
       region: 'DNS', hostMac: null
     })
   }
+
+  // --- DHCP integrity: a different server handing out leases is how rogue-DHCP attacks start
+  if (i.known.dhcpServer && ctx.dhcpServer && i.known.dhcpServer !== ctx.dhcpServer) {
+    push({
+      rule: 'DHCP_SERVER_CHANGE', fingerprint: `DHCP_SERVER_CHANGE|${ctx.networkId}|${ctx.dhcpServer}`, sev: 'High', source: ctx.dhcpServer,
+      title: 'DHCP server changed',
+      desc: `This computer's address lease now comes from ${ctx.dhcpServer} instead of ${i.known.dhcpServer}. If you did not change routers or DHCP settings, ` +
+        'another device may be answering DHCP to redirect traffic (rogue DHCP). Check which device owns that address.',
+      region: 'Gateway', hostMac: i.hosts.find((h) => h.ip === ctx.dhcpServer && h.networkId === ctx.networkId)?.mac ?? null
+    })
+  }
+
+  // --- ARP integrity: one MAC answering for another known device's address
+  const prevByIp = new Map(i.prevHosts.filter((h) => h.networkId === ctx.networkId).map((h) => [h.ip, h]))
+  const conflicted = new Set<string>()
+  for (const [mac, ips] of i.multiIp) {
+    if (mac === ctx.gatewayMac) continue // reported by the gateway rules above
+    const claimer = byMac.get(mac)
+    if (claimer?.isSelf || claimer?.deviceClass === 'router') continue // routers / mesh nodes proxy-ARP legitimately
+    const victims = ips.map((ip) => prevByIp.get(ip)).filter((h): h is Host => !!h && h.mac !== mac)
+    if (victims.length === 0) continue
+    conflicted.add(mac)
+    const who = claimer ? displayName(claimer) : mac
+    push({
+      rule: 'ARP_CONFLICT', fingerprint: `ARP_CONFLICT|${ctx.networkId}|${mac}`, sev: 'High', source: ips.join(', '),
+      title: `${who} is answering for another device's address`,
+      desc: `${mac} claims ${ips.join(', ')}, including ${victims.map((v) => `${v.ip} (${displayName(v)})`).join(', ')}. ` +
+        'A device answering ARP for addresses it does not own is the signature of ARP spoofing (man-in-the-middle). Some repeaters do this legitimately.',
+      region: claimer ? zoneFor(claimer.deviceClass, claimer.isGateway) : 'LAN', hostMac: mac
+    })
+  }
+  for (const mac of i.liveArpConflicts ?? []) if (!conflicted.has(mac)) out.resolve.push(`ARP_CONFLICT|${ctx.networkId}|${mac}`)
 
   // --- devices
   const prevByMac = new Map(i.prevHosts.map((h) => [h.mac, h]))

@@ -4,7 +4,7 @@ import os from 'node:os'
 import { join } from 'node:path'
 import { writeFile } from 'node:fs/promises'
 import si from 'systeminformation'
-import { REPORT_FORMATS, type AppInfo, type ReportFormat } from '@shared/types'
+import { REPORT_FORMATS, type AppInfo, type ReportFormat, type Settings } from '@shared/types'
 import type { Logger } from '../logger'
 import { Agent, type Channel } from './agent'
 import { SqliteStore } from './store/sqliteStore'
@@ -26,6 +26,11 @@ import { detectNmap, runNmapXml } from './scan/nmap'
 import { toMbps } from './netstats'
 import { buildReport, reportFileName } from './report'
 import { isTrustedSender } from './security'
+import { getDhcpServer } from './network/dhcp'
+import { request } from './edge/http'
+import { queryNatPmp } from './edge/natpmp'
+import { listenCanary } from './canary/listener'
+import { KEV_URL } from './intel/kev'
 
 export interface RuntimeOptions {
   log: Logger
@@ -33,6 +38,8 @@ export interface RuntimeOptions {
   devUrl: string | undefined
   /** Focus the main window and switch views (notification click). */
   navigate(view: string): void
+  /** Settings changed (background mode, launch at login). */
+  onSettings?(settings: Settings): void
 }
 
 export function startRuntime(opts: RuntimeOptions): { agent: Agent; stop(): void } {
@@ -53,6 +60,7 @@ export function startRuntime(opts: RuntimeOptions): { agent: Agent; stop(): void
     getGatewayIp,
     getDnsServers: () => getDnsServers(),
     getSsid: () => getSsid(),
+    getDhcpServer: offline ? async () => null : (iface, ip) => getDhcpServer(iface, ip),
     primeSweep: (targets, names) => netbiosSweep(targets, { names }),
     mdnsScan: () => mdnsScan(2500),
     ssdpDiscover: (bindIp) => ssdpDiscover(2500, bindIp),
@@ -85,7 +93,34 @@ export function startRuntime(opts: RuntimeOptions): { agent: Agent; stop(): void
   }
 
   const agent = new Agent({
-    store, sweep, scanner, log, now: Date.now,
+    store, sweep, scanner, log, now: Date.now, appVersion: app.getVersion(),
+    edge: {
+      now: Date.now,
+      ssdpDiscover: (bindIp) => ssdpDiscover(2500, bindIp),
+      httpGet: async (url) => {
+        const r = await request(url, { deadlineMs: 4000 })
+        return r && r.status < 400 ? r.body : null
+      },
+      soapPost: (url, action, body) => request(url, {
+        method: 'POST', body, deadlineMs: 4000, maxBytes: 65_536,
+        headers: { 'Content-Type': 'text/xml; charset="utf-8"', SOAPAction: action }
+      }),
+      natPmp: (gw) => queryNatPmp(gw)
+    },
+    canary: { listen: listenCanary },
+    fetchJson: async (url) => {
+      // The only internet request VANTA makes, and only when the user asks for it.
+      if (url !== KEV_URL) throw new Error('unexpected intelligence URL')
+      const r = await request(url, { deadlineMs: 30_000, maxBytes: 16 * 1024 * 1024, headers: { Accept: 'application/json' } })
+      if (!r) throw new Error('could not reach www.cisa.gov')
+      if (r.status !== 200) throw new Error(`www.cisa.gov answered HTTP ${r.status}`)
+      return JSON.parse(r.body) as unknown
+    },
+    post: async (url, body, headers) => {
+      const r = await request(url, { method: 'POST', body, headers, deadlineMs: 10_000, maxBytes: 65_536 })
+      if (!r) throw new Error('endpoint unreachable')
+      return { status: r.status }
+    },
     netStats: async () => {
       const s = (await si.networkStats())[0]
       return { rxMbps: toMbps(s?.rx_sec), txMbps: toMbps(s?.tx_sec) }
@@ -142,8 +177,18 @@ export function startRuntime(opts: RuntimeOptions): { agent: Agent; stop(): void
   handle('vanta:threats:resolve', (ids) => { agent.resolve(ids) })
   handle('vanta:threats:acknowledgeAll', () => { agent.acknowledgeAll() })
   handle('vanta:settings:get', () => agent.getSettings())
-  handle('vanta:settings:update', (patch) => agent.updateSettings(patch))
+  handle('vanta:settings:update', (patch) => {
+    const next = agent.updateSettings(patch)
+    opts.onSettings?.(next)
+    return next
+  })
   handle('vanta:data:clear', () => { agent.clearData() })
+  handle('vanta:edge:current', () => agent.edgeState())
+  handle('vanta:edge:audit', () => { void agent.auditEdge().catch((e) => log.error('edge audit failed', e)) })
+  handle('vanta:canary:current', () => agent.canaryStatus())
+  handle('vanta:intel:current', () => agent.intelState())
+  handle('vanta:intel:updateKev', () => agent.updateKev())
+  handle('vanta:integrations:test', () => agent.testIntegrations())
   handle('vanta:report:export', async (format) => {
     if (typeof format !== 'string' || !(REPORT_FORMATS as readonly string[]).includes(format)) throw new Error('invalid format')
     const f = format as ReportFormat

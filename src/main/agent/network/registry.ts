@@ -10,6 +10,8 @@ export interface NetworkMemory {
   gatewayIp: string | null
   gatewayMac: string | null
   dnsServers: string[]
+  /** Last DHCP server seen on this network (absent in registries saved by 1.0). */
+  dhcpServer?: string | null
   baselineAt: number
   lastSeen: number
 }
@@ -50,6 +52,7 @@ export function observeNetwork(reg: NetworkRegistry, ctx: SweepContext, now: num
         // keep the first-seen gateway MAC: a change is surfaced as an alert, not silently adopted
         gatewayMac: prev?.gatewayMac ?? ctx.gatewayMac,
         dnsServers: ctx.dnsServers.length ? ctx.dnsServers : prev?.dnsServers ?? [],
+        dhcpServer: ctx.dhcpServer ?? prev?.dhcpServer ?? null,
         baselineAt: prev?.baselineAt ?? now,
         lastSeen: now
       }

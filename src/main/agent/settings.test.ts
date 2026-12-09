@@ -36,3 +36,30 @@ describe('settings sanitizer', () => {
     expect('evil' in s).toBe(false)
   })
 })
+
+describe('1.1 settings', () => {
+  it('validates integration URLs and keeps the previous value on garbage', () => {
+    const s = mergeSettings(DEFAULT_SETTINGS, { integrations: { webhookUrl: 'https://hooks.example/x', ntfyUrl: 'ftp://nope' } })
+    expect(s.integrations.webhookUrl).toBe('https://hooks.example/x')
+    expect(s.integrations.ntfyUrl).toBe('')
+    expect(mergeSettings(s, { integrations: { webhookUrl: 'javascript:alert(1)' } }).integrations.webhookUrl).toBe('https://hooks.example/x')
+    expect(mergeSettings(s, { integrations: { webhookUrl: 'https://user:pw@host/x' } }).integrations.webhookUrl).toBe('https://hooks.example/x')
+    expect(mergeSettings(s, { integrations: { webhookUrl: '' } }).integrations.webhookUrl).toBe('')
+    expect(mergeSettings(s, { integrations: { webhookSecret: 'x'.repeat(201) } }).integrations.webhookSecret).toBe('')
+  })
+
+  it('sanitises canary ports and ignored MACs', () => {
+    const s = mergeSettings(DEFAULT_SETTINGS, { canary: { enabled: true, ports: [80, 2323, 2323, 70000, 8082, 1.5], ignoreMacs: ['AA:BB:CC:DD:EE:FF', 'nope'] } })
+    expect(s.canary.enabled).toBe(true)
+    expect(s.canary.ports).toEqual([2323, 8082])
+    expect(s.canary.ignoreMacs).toEqual(['AA:BB:CC:DD:EE:FF'])
+    expect(mergeSettings(s, { canary: { ports: [22] } }).canary.ports).toEqual([2323, 8082])
+  })
+
+  it('clamps the edge interval and defaults new sections for old stored settings', () => {
+    expect(mergeSettings(DEFAULT_SETTINGS, { edge: { intervalMin: 1 } }).edge.intervalMin).toBe(5)
+    const legacy = sanitizeSettings({ sweepIntervalSec: 60 })
+    expect(legacy.edge).toEqual(DEFAULT_SETTINGS.edge)
+    expect(legacy.background.runInBackground).toBe(false)
+  })
+})
