@@ -6,26 +6,24 @@
   "main": "out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
-    "build": "electron-vite build",
+    "build": "npm run typecheck && electron-vite build",
     "preview": "electron-vite preview",
-    "package": "electron-vite build && electron-builder",
+    "package": "npm run build && electron-builder",
     "lint": "eslint .",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest",
-    "electron:rebuild": "electron-rebuild -f -w better-sqlite3"
+    "test:watch": "vitest"
   },
   "dependencies": {
     "@fontsource/jetbrains-mono": "^5.2.8",
     "@fontsource/space-grotesk": "^5.2.10",
-    "bonjour-service": "^1.4.0",
-    "oui-data": "^1.1.571",
-    "react": "^19.2.6",
-    "react-dom": "^19.2.6",
-    "systeminformation": "^5.31.6"
+    "bonjour-service": "^1.4.4",
+    "oui-data": "^2.1.74",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "systeminformation": "^5.33.32"
   },
   "devDependencies": {
-    "@electron/rebuild": "^4.0.4",
     "@eslint/js": "^10.0.1",
     "@testing-library/dom": "^10.4.1",
     "@testing-library/jest-dom": "^6.9.1",
@@ -33,10 +31,10 @@
     "@types/node": "^24.12.3",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
-    "@vitejs/plugin-react": "^6.0.1",
-    "electron": "^42.3.0",
-    "electron-builder": "^26.8.1",
-    "electron-vite": "^6.0.0-beta.1",
+    "@vitejs/plugin-react": "~6.0.1",
+    "electron": "^45.6.2",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
     "eslint": "^10.3.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.2",
@@ -44,7 +42,10 @@
     "jsdom": "^29.1.1",
     "typescript": "~6.0.2",
     "typescript-eslint": "^8.59.2",
-    "vite": "^8.0.12",
-    "vitest": "^4.1.7"
+    "vite": "^8.4.2",
+    "vitest": "^4.1.12"
+  },
+  "engines": {
+    "node": ">=22.13"
   }
 }
