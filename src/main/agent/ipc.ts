@@ -1,132 +1,172 @@
-import { BrowserWindow, ipcMain, app } from 'electron'
+// Electron wiring: real OS-backed dependencies, validated IPC handlers, pushes, notifications, report export.
+import { app, BrowserWindow, dialog, ipcMain, Notification, type IpcMainInvokeEvent } from 'electron'
+import os from 'node:os'
 import { join } from 'node:path'
-import type { Device, DiscoveredHost, NetStats, OpenPort, ScanResult, ThreatsState } from '@shared/types'
-import { JsonFileStore } from './jsonFileStore'
-import { applyRules } from './rules'
-import { Scheduler } from './scheduler'
-import { discover } from './discovery'
-import { lookupVendor } from './vendor'
-import { labelsFor } from './classify'
-import { getGatewayIp, arpScan, mdnsScan, netStats, tcpProbe, hasNmap, runNmap } from './probes'
-import { NetStatsAccumulator } from './netstats'
-import { runScan } from './scan'
-import { scanHostPorts, COMMON_PORTS } from './portscan'
-import { parseNmapServices } from './nmap'
+import { writeFile } from 'node:fs/promises'
+import si from 'systeminformation'
+import { REPORT_FORMATS, type AppInfo, type ReportFormat } from '@shared/types'
+import type { Logger } from '../logger'
+import { Agent, type Channel } from './agent'
+import { SqliteStore } from './store/sqliteStore'
+import { importLegacyJson } from './store/legacyImport'
+import type { SweepDeps } from './network/sweep'
+import type { ScannerDeps } from './scan/scanner'
+import { getDnsServers, getGatewayIp, getInterfaces, getSsid } from './network/iface'
+import { readNeighbors } from './network/neighbors'
+import { icmpPing, tcpPing } from './network/liveness'
+import { netbiosSweep } from './identify/netbios'
+import { mdnsScan } from './identify/mdns'
+import { fetchDescription, ssdpDiscover } from './identify/ssdp'
+import { reverseDns } from './identify/rdns'
+import { lookupVendor } from './identify/vendor'
+import { scanPorts } from './scan/connect'
+import { probeService } from './scan/probes'
+import { inspectTls } from './scan/tls'
+import { detectNmap, runNmapXml } from './scan/nmap'
+import { toMbps } from './netstats'
+import { buildReport, reportFileName } from './report'
+import { isTrustedSender } from './security'
 
-function toDevice(h: DiscoveredHost): Device {
-  const lastOctet = h.ip.split('.').pop() ?? '0'
-  const { ico, type, role } = labelsFor(h.deviceClass)
-  return {
-    name: h.hostname || (h.vendor ? `${h.vendor} ·${lastOctet}` : `Host ·${lastOctet}`),
-    type,
-    ico,
-    mac: h.mac,
-    ip: h.ip,
-    online: h.online,
-    signal: h.online ? 100 : 0, // reachability score (per spec substitution)
-    role,
-    vendor: h.vendor ?? undefined
-  }
+export interface RuntimeOptions {
+  log: Logger
+  /** Dev-server origin (electron-vite) — the only non-file origin allowed to call IPC. */
+  devUrl: string | undefined
+  /** Focus the main window and switch views (notification click). */
+  navigate(view: string): void
 }
 
-export function startAgent(): { stop: () => void } {
-  const store = new JsonFileStore(join(app.getPath('userData'), 'vanta-state.json'))
+export function startRuntime(opts: RuntimeOptions): { agent: Agent; stop(): void } {
+  const { log } = opts
+  const dataDir = app.getPath('userData')
+  const store = new SqliteStore(join(dataDir, 'vanta.db'))
+  if (importLegacyJson(join(dataDir, 'vanta-state.json'), store)) log.info('imported legacy JSON state')
 
-  let threatsState: ThreatsState = { events: [], activeCount: 0, lastUpdated: null }
-  const pushThreats = () => {
-    for (const win of BrowserWindow.getAllWindows()) win.webContents.send('vanta:threats', threatsState)
+  const sweep: SweepDeps = {
+    now: Date.now,
+    hostname: () => os.hostname(),
+    getInterfaces,
+    getGatewayIp,
+    getDnsServers: () => getDnsServers(),
+    getSsid: () => getSsid(),
+    primeSweep: (targets, names) => netbiosSweep(targets, { names }),
+    mdnsScan: () => mdnsScan(2500),
+    ssdpDiscover: (bindIp) => ssdpDiscover(2500, bindIp),
+    readNeighbors: () => readNeighbors(),
+    tcpPing: (ip) => tcpPing(ip),
+    icmpPing: (ip) => icmpPing(ip),
+    reverseDns: (ips, server) => reverseDns(ips, server),
+    fetchDescription,
+    lookupVendor
   }
-  const emitEvents = (newEvents: import('@shared/types').ThreatEvent[]) => {
-    if (newEvents.length === 0) return
-    store.appendEvents(newEvents)
-    const all = store.listRecentEvents(100)
-    threatsState = { events: all, activeCount: all.filter((e) => e.sev === 'Critical' || e.sev === 'High').length, lastUpdated: Date.now() }
-    pushThreats()
-  }
-
-  const sweep = async (): Promise<Device[]> => {
-    const gatewayIp = await getGatewayIp()
-    const hosts = await discover({ gatewayIp, now: Date.now, arpScan, mdnsScan, lookupVendor })
-    store.upsertHosts(hosts)
-    store.reconcileOnline(hosts.map((h) => h.mac))
-    // compute discovery deltas BEFORE snapshot (prev = last sweep, curr = this sweep)
-    const discoveryEvents = applyRules({
-      prevHosts: store.getPreviousHosts(),
-      currHosts: store.listHosts(),
-      prevScans: [],
-      currScans: [],
-      prevGatewayIp: store.getLastGatewayIp(),
-      currGatewayIp: gatewayIp,
-      now: Date.now
-    })
-    if (gatewayIp) store.setLastGatewayIp(gatewayIp)
-    store.snapshotHosts()  // snapshot AFTER rules so next sweep diffs correctly
-    emitEvents(discoveryEvents)
-    return store.listHosts().map(toDevice)
+  const scanner: ScannerDeps = {
+    now: Date.now,
+    scanPorts: (ip, ports, o) => scanPorts(ip, ports, o),
+    probe: (ip, port, signal) => probeService(ip, port, signal),
+    inspectTls: (ip, port) => inspectTls(ip, port),
+    detectNmap: () => detectNmap(),
+    runNmap: (ip, ports, signal) => runNmapXml(ip, ports, signal)
   }
 
-  const scheduler = new Scheduler<Device[]>({
-    intervalMs: 45_000,
-    sweep,
-    onResult: (devices) => {
-      for (const win of BrowserWindow.getAllWindows()) {
-        win.webContents.send('vanta:devices', devices)
-      }
+  const broadcast = (channel: Channel, payload: unknown) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) win.webContents.send(`vanta:${channel}`, payload)
     }
-  })
+  }
+  const notify = (title: string, body: string, view: string) => {
+    if (!Notification.isSupported()) return
+    const n = new Notification({ title, body, silent: false })
+    n.on('click', () => opts.navigate(view))
+    n.show()
+  }
 
-  ipcMain.handle('vanta:devices:list', () => store.listHosts().map(toDevice))
-  scheduler.start()
-
-  const acc = new NetStatsAccumulator(12)
-  const statsScheduler = new Scheduler<NetStats>({
-    intervalMs: 3_000,
-    sweep: async () => {
-      const { rxMbps, txMbps } = await netStats()
-      acc.push(rxMbps, txMbps)
-      return acc.snapshot()
+  const agent = new Agent({
+    store, sweep, scanner, log, now: Date.now,
+    netStats: async () => {
+      const s = (await si.networkStats())[0]
+      return { rxMbps: toMbps(s?.rx_sec), txMbps: toMbps(s?.tx_sec) }
     },
-    onResult: (stats) => {
-      for (const win of BrowserWindow.getAllWindows()) win.webContents.send('vanta:stats', stats)
-    }
+    host: { broadcast, notify }
   })
-  ipcMain.handle('vanta:stats:current', () => acc.snapshot())
-  statsScheduler.start()
 
-  let lastScan: ScanResult = { scanning: false, lastScanAt: null, nmapAvailable: false, vulns: [], hosts: [] }
-  const pushScan = () => {
-    for (const win of BrowserWindow.getAllWindows()) win.webContents.send('vanta:scan', lastScan)
-  }
-  let prevScanHosts: import('@shared/types').HostScan[] = []
-  const doScan = async () => {
-    if (lastScan.scanning) return
-    lastScan = { ...lastScan, scanning: true }
-    pushScan()
-    const devices = store.listHosts().map(toDevice)
-    const nmapAvailable = await hasNmap()
-    lastScan = await runScan(devices, {
-      now: Date.now,
-      nmapAvailable,
-      portScan: (ip) => scanHostPorts(ip, COMMON_PORTS, tcpProbe, { concurrency: 16, timeoutMs: 800 }),
-      nmapScan: async (ip): Promise<OpenPort[]> => parseNmapServices(await runNmap(ip))
+  const channels: string[] = []
+  const handle = (channel: string, fn: (...args: unknown[]) => unknown) => {
+    channels.push(channel)
+    ipcMain.handle(channel, async (e: IpcMainInvokeEvent, ...args: unknown[]) => {
+      const url = e.senderFrame?.url ?? ''
+      if (!isTrustedSender(url, opts.devUrl)) {
+        log.warn(`rejected IPC ${channel} from untrusted frame`, url)
+        throw new Error('untrusted sender')
+      }
+      try {
+        return await fn(...args)
+      } catch (err) {
+        log.error(`IPC ${channel} failed`, err)
+        throw new Error(err instanceof Error ? err.message : 'internal error')
+      }
     })
-    pushScan()
-    const scanEvents = applyRules({
-      prevHosts: store.listHosts(),
-      currHosts: store.listHosts(),
-      prevScans: prevScanHosts,
-      currScans: lastScan.hosts,
-      prevGatewayIp: null,
-      currGatewayIp: null,
-      now: Date.now
-    })
-    prevScanHosts = lastScan.hosts
-    emitEvents(scanEvents)
   }
-  ipcMain.handle('vanta:scan:run', () => { void doScan() })
-  ipcMain.handle('vanta:scan:current', () => lastScan)
 
-  ipcMain.handle('vanta:threats:current', () => threatsState)
+  const appInfo = (): AppInfo => {
+    let username = 'user'
+    try {
+      username = os.userInfo().username
+    } catch {
+      // some sandboxed environments have no passwd entry
+    }
+    return { version: app.getVersion(), platform: process.platform, username, hostname: os.hostname(), dataDir }
+  }
 
-  return { stop: () => { scheduler.stop(); statsScheduler.stop() } }
+  handle('vanta:ping', () => 'pong')
+  handle('vanta:app:info', appInfo)
+  handle('vanta:app:quit', () => { setImmediate(() => app.quit()) })
+  handle('vanta:network:current', () => agent.networkInfo())
+  handle('vanta:status:current', () => agent.agentStatus())
+  handle('vanta:devices:list', () => agent.devices())
+  handle('vanta:devices:rescan', () => { agent.rescan() })
+  handle('vanta:devices:update', (mac, patch) => agent.updateDevice(mac, patch))
+  handle('vanta:devices:forget', (mac) => { agent.forgetDevice(mac) })
+  handle('vanta:devices:history', (mac) => agent.history(mac))
+  handle('vanta:stats:current', () => agent.stats())
+  handle('vanta:scan:run', (req) => {
+    void agent.scan(typeof req === 'object' && req !== null ? req : {}).catch((e) => log.error('scan failed', e))
+  })
+  handle('vanta:scan:cancel', () => { agent.cancelScan() })
+  handle('vanta:scan:current', () => agent.scanState())
+  handle('vanta:threats:current', () => agent.threats())
+  handle('vanta:threats:acknowledge', (ids) => { agent.acknowledge(ids) })
+  handle('vanta:threats:resolve', (ids) => { agent.resolve(ids) })
+  handle('vanta:threats:acknowledgeAll', () => { agent.acknowledgeAll() })
+  handle('vanta:settings:get', () => agent.getSettings())
+  handle('vanta:settings:update', (patch) => agent.updateSettings(patch))
+  handle('vanta:data:clear', () => { agent.clearData() })
+  handle('vanta:report:export', async (format) => {
+    if (typeof format !== 'string' || !(REPORT_FORMATS as readonly string[]).includes(format)) throw new Error('invalid format')
+    const f = format as ReportFormat
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+    const opts2 = {
+      title: 'Export VANTA report',
+      defaultPath: join(app.getPath('documents'), reportFileName(f, Date.now())),
+      filters: [{ name: f.toUpperCase(), extensions: [f] }]
+    }
+    const res = win ? await dialog.showSaveDialog(win, opts2) : await dialog.showSaveDialog(opts2)
+    if (res.canceled || !res.filePath) return { saved: false, path: null }
+    const body = buildReport(f, {
+      generatedAt: Date.now(), appVersion: app.getVersion(), network: agent.networkInfo(), devices: agent.devices(),
+      scan: agent.scanState(), threats: agent.threats()
+    })
+    await writeFile(res.filePath, body, 'utf8')
+    log.info(`report exported (${f})`)
+    return { saved: true, path: res.filePath }
+  })
+
+  agent.start()
+
+  return {
+    agent,
+    stop: () => {
+      agent.stop()
+      for (const c of channels) ipcMain.removeHandler(c)
+      store.close()
+    }
+  }
 }

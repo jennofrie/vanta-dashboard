@@ -1,42 +1,97 @@
-import { join } from 'path'
-import { app, BrowserWindow, ipcMain } from 'electron'
-import { startAgent } from './agent/ipc'
+import { join } from 'node:path'
+import { app, BrowserWindow, session, shell } from 'electron'
+import { startRuntime } from './agent/ipc'
+import { createFileLogger } from './logger'
 
-function createWindow(): void {
-  const win = new BrowserWindow({
-    width: 1440,
-    height: 900,
-    minWidth: 1024,
-    minHeight: 700,
-    show: false,
-    backgroundColor: '#0c1320',
-    webPreferences: {
-      preload: join(__dirname, '../preload/index.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true
-    }
-  })
+const devUrl = process.env.ELECTRON_RENDERER_URL
 
-  win.on('ready-to-show', () => win.show())
+// One agent per machine: a second instance would double-sweep and fight over the database.
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+} else {
+  let mainWindow: BrowserWindow | null = null
+  let runtime: ReturnType<typeof startRuntime> | null = null
+  const log = createFileLogger(join(app.getPath('userData'), 'logs'), !app.isPackaged)
 
-  const devUrl = process.env.ELECTRON_RENDERER_URL
-  if (devUrl) {
-    win.loadURL(devUrl)
-  } else {
-    win.loadFile(join(__dirname, '../renderer/index.html'))
+  process.on('uncaughtException', (e) => log.error('uncaughtException', e))
+  process.on('unhandledRejection', (e) => log.error('unhandledRejection', e))
+
+  const createWindow = (): BrowserWindow => {
+    const win = new BrowserWindow({
+      width: 1440,
+      height: 900,
+      minWidth: 1024,
+      minHeight: 700,
+      show: false,
+      title: 'VANTA',
+      backgroundColor: '#0c1320',
+      autoHideMenuBar: true,
+      webPreferences: {
+        preload: join(__dirname, '../preload/index.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webSecurity: true,
+        spellcheck: false
+      }
+    })
+    win.on('ready-to-show', () => win.show())
+    win.on('closed', () => {
+      if (mainWindow === win) mainWindow = null
+    })
+
+    // Never navigate away from the bundled UI; open nothing in-app.
+    win.webContents.on('will-navigate', (e, url) => {
+      if (devUrl && url.startsWith(devUrl)) return
+      e.preventDefault()
+    })
+    win.webContents.on('will-redirect', (e) => e.preventDefault())
+    win.webContents.setWindowOpenHandler(({ url }) => {
+      // Only well-known documentation links (NVD, vendor advisories) may open — in the system browser.
+      if (/^https:\/\//.test(url)) void shell.openExternal(url)
+      return { action: 'deny' }
+    })
+    win.webContents.on('render-process-gone', (_e, d) => log.error('renderer gone', d))
+
+    if (devUrl) void win.loadURL(devUrl)
+    else void win.loadFile(join(__dirname, '../renderer/index.html'))
+    return win
   }
-}
 
-app.whenReady().then(() => {
-  ipcMain.handle('vanta:ping', () => 'pong' as const)
-  createWindow()
-  startAgent()
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+  const showMain = (view?: string) => {
+    if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createWindow()
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+    if (view) mainWindow.webContents.send('vanta:navigate', view)
+  }
+
+  app.on('second-instance', () => showMain())
+
+  app.on('web-contents-created', (_e, contents) => {
+    contents.on('will-attach-webview', (e) => e.preventDefault())
   })
-})
 
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit()
-})
+  void app.whenReady().then(() => {
+    // The UI needs no device permissions (camera, mic, geolocation, notifications are main-process only).
+    session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false))
+    session.defaultSession.setPermissionCheckHandler(() => false)
+
+    runtime = startRuntime({ log, devUrl, navigate: (view) => showMain(view) })
+    mainWindow = createWindow()
+    log.info(`VANTA ${app.getVersion()} started (${process.platform}/${process.arch})`)
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) mainWindow = createWindow()
+    })
+  })
+
+  app.on('before-quit', () => {
+    runtime?.stop()
+    runtime = null
+  })
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit()
+  })
+}

@@ -1,41 +1,67 @@
-import { contextBridge, ipcRenderer } from 'electron'
-import type { VantaBridge, Device, NetStats, ScanResult, ThreatsState } from '@shared/types'
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+import type { VantaBridge } from '@shared/types'
+
+const invoke = <T>(channel: string, ...args: unknown[]) => ipcRenderer.invoke(`vanta:${channel}`, ...args) as Promise<T>
+
+function on<T>(channel: string, cb: (payload: T) => void): () => void {
+  const listener = (_e: IpcRendererEvent, payload: T) => cb(payload)
+  ipcRenderer.on(`vanta:${channel}`, listener)
+  return () => {
+    ipcRenderer.removeListener(`vanta:${channel}`, listener)
+  }
+}
 
 const api: VantaBridge = {
-  ping: () => ipcRenderer.invoke('vanta:ping'),
+  ping: () => invoke('ping'),
+  app: {
+    info: () => invoke('app:info'),
+    quit: () => invoke('app:quit')
+  },
+  network: {
+    current: () => invoke('network:current'),
+    subscribe: (cb) => on('network', cb)
+  },
+  status: {
+    current: () => invoke('status:current'),
+    subscribe: (cb) => on('status', cb)
+  },
   devices: {
-    list: () => ipcRenderer.invoke('vanta:devices:list'),
-    subscribe: (cb: (devices: Device[]) => void) => {
-      const listener = (_e: unknown, devices: Device[]) => cb(devices)
-      ipcRenderer.on('vanta:devices', listener)
-      return () => ipcRenderer.removeListener('vanta:devices', listener)
-    }
+    list: () => invoke('devices:list'),
+    subscribe: (cb) => on('devices', cb),
+    rescan: () => invoke('devices:rescan'),
+    update: (mac, patch) => invoke('devices:update', mac, patch),
+    forget: (mac) => invoke('devices:forget', mac),
+    history: (mac) => invoke('devices:history', mac)
   },
   stats: {
-    current: () => ipcRenderer.invoke('vanta:stats:current'),
-    subscribe: (cb: (stats: NetStats) => void) => {
-      const listener = (_e: unknown, stats: NetStats) => cb(stats)
-      ipcRenderer.on('vanta:stats', listener)
-      return () => ipcRenderer.removeListener('vanta:stats', listener)
-    }
+    current: () => invoke('stats:current'),
+    subscribe: (cb) => on('stats', cb)
   },
   scan: {
-    run: () => ipcRenderer.invoke('vanta:scan:run'),
-    current: () => ipcRenderer.invoke('vanta:scan:current'),
-    subscribe: (cb: (result: ScanResult) => void) => {
-      const listener = (_e: unknown, result: ScanResult) => cb(result)
-      ipcRenderer.on('vanta:scan', listener)
-      return () => ipcRenderer.removeListener('vanta:scan', listener)
-    }
+    run: (req) => invoke('scan:run', req ?? {}),
+    cancel: () => invoke('scan:cancel'),
+    current: () => invoke('scan:current'),
+    subscribe: (cb) => on('scan', cb)
   },
   threats: {
-    current: () => ipcRenderer.invoke('vanta:threats:current'),
-    subscribe: (cb: (state: ThreatsState) => void) => {
-      const listener = (_e: unknown, state: ThreatsState) => cb(state)
-      ipcRenderer.on('vanta:threats', listener)
-      return () => ipcRenderer.removeListener('vanta:threats', listener)
-    }
-  }
+    current: () => invoke('threats:current'),
+    subscribe: (cb) => on('threats', cb),
+    acknowledge: (ids) => invoke('threats:acknowledge', ids),
+    resolve: (ids) => invoke('threats:resolve', ids),
+    acknowledgeAll: () => invoke('threats:acknowledgeAll')
+  },
+  settings: {
+    get: () => invoke('settings:get'),
+    update: (patch) => invoke('settings:update', patch),
+    subscribe: (cb) => on('settings', cb)
+  },
+  report: {
+    export: (format) => invoke('report:export', format)
+  },
+  data: {
+    clear: () => invoke('data:clear')
+  },
+  onNavigate: (cb) => on('navigate', cb)
 }
 
 contextBridge.exposeInMainWorld('vanta', api)

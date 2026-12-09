@@ -17,3 +17,18 @@ describe('NetStatsAccumulator', () => {
     expect(s.txHistory).toEqual([4, 6, 8])
   })
 })
+
+describe('toMbps', () => {
+  it('converts and sanitises', async () => {
+    const { toMbps } = await import('./netstats')
+    expect(toMbps(1_250_000)).toBe(10)
+    expect(toMbps(null)).toBe(0)
+    expect(toMbps(-5)).toBe(0)
+    expect(toMbps(Number.NaN)).toBe(0)
+  })
+  it('snapshot carries device/event history and drops bad samples', () => {
+    const acc = new NetStatsAccumulator(3)
+    acc.push(Number.NaN, -1)
+    expect(acc.snapshot([1, 2], [0, 3])).toMatchObject({ rxMbps: 0, txMbps: 0, deviceHistory: [1, 2], eventHistory: [0, 3] })
+  })
+})
